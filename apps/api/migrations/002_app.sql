@@ -191,7 +191,8 @@ create table payouts (creator_id text references creators (id), month date, penc
 -- The pretend payment company used in test mode.
 create table test_charges (key text primary key, pence int not null, status text not null, refunded boolean not null default false);
 
-create table threads (id text primary key, user_a text references "user" (id) on delete set null, user_b text references "user" (id) on delete set null, created_at timestamptz not null default now(), check (user_a < user_b), unique (user_a, user_b));
+-- The "C" order matches how the server sorts ids. Other orders depend on how the database was set up.
+create table threads (id text primary key, user_a text collate "C" references "user" (id) on delete set null, user_b text collate "C" references "user" (id) on delete set null, created_at timestamptz not null default now(), check (user_a < user_b), unique (user_a, user_b));
 create index on threads (user_b);
 create table messages (id text primary key, thread_id text not null references threads (id) on delete cascade, from_id text references "user" (id) on delete set null, text text not null, created_at timestamptz not null default clock_timestamp());
 create index on messages (thread_id, created_at);

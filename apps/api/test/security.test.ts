@@ -221,3 +221,12 @@ describe("telling members", () => {
     expect(seen).toHaveLength(41);
   });
 });
+
+it("opens a conversation between any two people, however their ids sort", async () => {
+  const c = await creator("Chatty");
+  for (let i = 0; i < 12; i++) {
+    const p = await person("Talker");
+    await p.act("follow", { creatorId: c.creatorId, on: true });
+    expect((await p.act("openThread", { creatorId: c.creatorId })).status).toBe(200);
+  }
+});
