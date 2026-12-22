@@ -91,9 +91,17 @@ async function load(key: string, before?: string) {
     set({ ...state, status: { ...state.status, [key]: status === 404 ? "missing" : status === 401 || status === 403 ? "denied" : "error" }, message: { ...state.message, [key]: text } });
   }
 }
+/** Tries a few times, so one lost or refused request doesn't make someone look signed out. */
+async function patiently<T>(ask: () => Promise<T>): Promise<T> {
+  for (const wait of [500, 2000, 6000, 15_000]) {
+    try { return await ask(); } catch (err) { if (err instanceof Refused && err.status > 0 && err.status < 500 && err.status !== 429) throw err; }
+    await new Promise((r) => setTimeout(r, wait));
+  }
+  return ask();
+}
 let booting: Promise<void> | null = null;
 export function loadMe() {
-  return (booting ??= call<Slice & { dev: boolean; providers: Provider[]; stripeKey: string | null }>("GET", "me").then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
+  return (booting ??= patiently(() => call<Slice & { dev: boolean; providers: Provider[]; stripeKey: string | null }>("GET", "me")).then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
 }
 /** Forgets everything after signing in or out, so one person never sees another's data. */
 export async function changedAccount() {

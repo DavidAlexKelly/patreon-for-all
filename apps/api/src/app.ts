@@ -39,7 +39,7 @@ export async function buildApp() {
   if (env.NODE_ENV !== "test") {
     // Uploads make several requests per file, so they get their own, larger allowance.
     const uploading = (req: FastifyRequest) => /^\/api\/(uploads|blob)/.test(req.url);
-    await app.register(rateLimit, { timeWindow: "1 minute", allowList: (req) => req.url === HOOK, max: (req) => (uploading(req) ? 6000 : 600), keyGenerator: (req) => `${uploading(req) ? "upload" : "page"}:${req.ip}` });
+    await app.register(rateLimit, { timeWindow: "1 minute", allowList: (req) => req.url === HOOK, max: (req) => (uploading(req) ? 6000 : production ? 600 : 6000), keyGenerator: (req) => `${uploading(req) ? "upload" : "page"}:${req.ip}` });
   }
 
   app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
