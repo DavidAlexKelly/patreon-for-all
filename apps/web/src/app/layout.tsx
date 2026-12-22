@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import type { ReactNode } from "react";
 import { Footer, Header, MobileNav } from "@/components/chrome";
 import { Toaster } from "@/components/ui";
-import { site } from "@/config";
+import { site } from "@app/shared/config";
 import "./globals.css";
 
 export const metadata: Metadata = { title: { default: site.name, template: `%s | ${site.name}` }, description: site.description };

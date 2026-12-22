@@ -4,10 +4,10 @@ import { Plus, Trash2 } from "lucide-react";
 import { useState } from "react";
 import { Print } from "@/components/print";
 import { Studio } from "@/components/studio";
-import { Button, ButtonLink, Field, IconButton, Input, Select, Textarea, cx, say } from "@/components/ui";
-import { safeUrl } from "@/lib/format";
+import { Button, ButtonLink, Field, IconButton, Input, Select, Textarea, cx, say, useSubmit } from "@/components/ui";
+import { safeUrl } from "@app/shared/format";
 import { actions } from "@/lib/store";
-import type { Creator, Motif } from "@/lib/types";
+import type { Creator, Motif } from "@app/shared/types";
 
 export const categories = ["Comics", "Craft", "Games", "Growing", "Illustration", "Music", "Podcasts", "Teaching", "Video", "Writing"];
 const motifs: Record<Motif, string> = { bird: "Bird", pot: "Pot", bus: "Bus", chair: "Chair", root: "Vegetable", note: "Music" };
@@ -17,16 +17,14 @@ function Form({ c }: { c: Creator }) {
   const [d, setD] = useState(c);
   const [error, setError] = useState<string | null>(null);
   const set = (p: Partial<Creator>) => setD((x) => ({ ...x, ...p }));
+  const [busy, submit] = useSubmit(async () => {
+    const links = d.links.filter((l) => l.label.trim() || l.url.trim());
+    if (links.some((l) => !l.label.trim() || !safeUrl(l.url))) return setError("Each link needs a name and a full web address, such as https://example.com");
+    setError(null);
+    if (await actions.updateCreator({ name: d.name.trim(), tagline: d.tagline.trim(), about: d.about.trim(), category: d.category, motif: d.motif, links })) { set({ links }); say("Page saved"); }
+  });
   return (
-    <form className="max-w-2xl space-y-6" onSubmit={(e) => {
-      e.preventDefault();
-      const links = d.links.filter((l) => l.label.trim() || l.url.trim());
-      if (links.some((l) => !l.label.trim() || !safeUrl(l.url))) return setError("Each link needs a name and a full web address, such as https://example.com");
-      setError(null);
-      actions.updateCreator(c.id, { name: d.name.trim(), tagline: d.tagline.trim(), about: d.about.trim(), category: d.category, motif: d.motif, links });
-      set({ links });
-      say("Page saved");
-    }}>
+    <form className="max-w-2xl space-y-6" onSubmit={submit}>
       <Field label="Page name">{(p) => <Input required maxLength={50} value={d.name} onChange={(e) => set({ name: e.target.value })} {...p} />}</Field>
       <Field label="What you make, in one line">{(p) => <Input required maxLength={90} value={d.tagline} onChange={(e) => set({ tagline: e.target.value })} {...p} />}</Field>
       <Field label="Category">{(p) => <Select className="max-w-60" value={d.category} onChange={(e) => set({ category: e.target.value })} {...p}>{categories.map((x) => <option key={x}>{x}</option>)}</Select>}</Field>
@@ -36,7 +34,7 @@ function Form({ c }: { c: Creator }) {
         {d.links.map((l, i) => { const change = (p: Partial<typeof l>) => set({ links: d.links.map((x, j) => (j === i ? { ...x, ...p } : x)) }); return <div key={i} className="grid grid-cols-[1fr_2fr_auto] gap-2"><Input aria-label={`Link ${i + 1} name`} placeholder="Name" value={l.label} onChange={(e) => change({ label: e.target.value })} /><Input aria-label={`Link ${i + 1} address`} placeholder="https://" value={l.url} onChange={(e) => change({ url: e.target.value })} /><IconButton label={`Remove link ${i + 1}`} onClick={() => set({ links: d.links.filter((_, j) => j !== i) })}><Trash2 size={18} /></IconButton></div>; })}
         <Button small look="quiet" onClick={() => set({ links: [...d.links, { label: "", url: "" }] })}><Plus size={16} />Add a link</Button>{error && <p role="alert" className="font-bold text-danger">{error}</p>}
       </fieldset>
-      <div className="flex gap-3"><Button type="submit">Save page</Button><ButtonLink look="line" href={`/c/${c.slug}`}>View page</ButtonLink></div>
+      <div className="flex gap-3"><Button type="submit" disabled={busy}>Save page</Button><ButtonLink look="line" href={`/c/${c.slug}`}>View page</ButtonLink></div>
     </form>
   );
 }

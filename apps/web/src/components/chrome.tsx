@@ -3,8 +3,10 @@
 import { Bell, Compass, House, LogOut, Mail, Search, Settings, ShieldCheck, Ticket, Wallpaper } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { site } from "@/config";
-import { actions, useReady, useStore, useViewer } from "@/lib/store";
+import { useEffect } from "react";
+import { site } from "@app/shared/config";
+import { auth } from "@/lib/auth";
+import { call, changedAccount, loadMe, useLive, useReady, useStore, useViewer } from "@/lib/store";
 import { Button, ButtonLink, cx, say } from "./ui";
 import { Face } from "./print";
 
@@ -19,15 +21,6 @@ export const Logo = () => (
   </span>
 );
 
-function useCounts() {
-  const s = useStore();
-  const me = s.viewerId;
-  return {
-    notices: s.notices.filter((n) => n.userId === me && !n.read).length,
-    messages: s.threads.filter((t) => me && t.users.includes(me) && (t.readBy[me] ?? 0) < t.messages.length).length,
-  };
-}
-
 const Count = ({ n }: { n: number }) =>
   n > 0 ? <span aria-hidden className="absolute top-1 right-0.5 grid min-w-5 place-items-center rounded-full bg-pink px-1 text-xs font-bold text-ink">{n}</span> : null;
 
@@ -36,7 +29,9 @@ export function Header() {
   const router = useRouter();
   const viewer = useViewer();
   const ready = useReady();
-  const counts = useCounts();
+  const counts = useStore().unread;
+  useEffect(() => void loadMe(), []);
+  useLive();
   const link = (href: string, label: string) => (
     <Link href={href} aria-current={path.startsWith(href) ? "page" : undefined} className="rounded-ctl px-3 py-2.5 font-bold hover:bg-wash aria-[current=page]:text-blue">{label}</Link>
   );
@@ -72,7 +67,7 @@ export function Header() {
                 <Link className={item} href={viewer.creatorId ? "/studio" : "/studio/start"}><Wallpaper size={20} />{viewer.creatorId ? "Creator studio" : "Become a creator"}</Link>
                 {viewer.role === "admin" && <Link className={item} href="/admin"><ShieldCheck size={20} />Staff area</Link>}
                 <Link className={item} href="/settings"><Settings size={20} />Settings</Link>
-                <button type="button" className={cx(item, "w-full")} onClick={() => { actions.signOut(); router.push("/"); }}><LogOut size={20} />Sign out</button>
+                <button type="button" className={cx(item, "w-full")} onClick={async () => { await auth.signOut(); router.push("/"); await changedAccount(); }}><LogOut size={20} />Sign out</button>
               </div>
             </div>
           </>
@@ -85,7 +80,7 @@ export function Header() {
 export function MobileNav() {
   const path = usePathname();
   const viewer = useViewer();
-  const counts = useCounts();
+  const counts = useStore().unread;
   if (!viewer) return null;
   const items = [
     { href: "/feed", label: "Home", Icon: House, n: 0 },
@@ -108,20 +103,28 @@ export function MobileNav() {
 export function Footer() {
   const router = useRouter();
   const s = useStore();
-  const ready = useReady();
-  const as = (id: string, to: string) => { actions.signInAs(id); router.push(to); };
+  const as = async (id: string, to: string) => {
+    // Uses a real sign-in link, read from the development mailbox, so there's no secret way in to forget about.
+    try { await call("GET", "s/creator/slow-kiln"); } catch { return say("Add the sample data first, with npm run seed"); }
+    const email = `${id}@example.com`;
+    await auth.signIn.magicLink({ email });
+    const mail = (await call<{ recipient: string; body: string }[]>("GET", "dev/emails")).find((m) => m.recipient === email);
+    const token = new URL(/http\S+/.exec(mail?.body ?? "")?.[0] ?? location.href).searchParams.get("token") ?? "";
+    const { data } = await auth.magicLink.verify({ query: { token } });
+    await changedAccount();
+    if (data?.user) router.push(to); else say("That didn't work. Try again.");
+  };
   const people = [["sam", "Fan", "/feed"], ["noor", "Creator", "/studio"], ["alex", "Staff", "/admin"]] as const;
   return (
     <footer className="mt-20 border-t-2 border-line pb-24 md:pb-0">
-      <div className="bg-butter">
+      {s.dev && <div className="bg-butter">
         <div className="wrap flex flex-wrap items-center gap-x-3 gap-y-2 py-4">
-          <p className="mr-auto"><strong>This is a demo.</strong> People and figures are invented, and no money moves. View it as:</p>
+          <p className="mr-auto"><strong>Development mode.</strong> Payments are pretend. View the sample data as:</p>
           {people.map(([id, label, to]) => (
-            <Button key={id} small look={ready && s.viewerId === id ? "main" : "line"} onClick={() => as(id, to)}>{label}</Button>
+            <Button key={id} small look={s.viewer?.email === `${id}@example.com` ? "main" : "line"} onClick={() => void as(id, to)}>{label}</Button>
           ))}
-          <Button small look="quiet" onClick={() => { actions.reset(); say("Demo data reset"); }}>Reset demo</Button>
         </div>
-      </div>
+      </div>}
       <div className="wrap flex flex-wrap items-start gap-x-10 gap-y-6 py-10">
         <div className="mr-auto max-w-sm"><Logo /><p className="mt-3 text-soft">{site.description}</p></div>
         <nav aria-label="Footer" className="grid grid-cols-2 gap-x-10 gap-y-1">

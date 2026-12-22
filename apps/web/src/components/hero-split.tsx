@@ -1,9 +1,9 @@
 "use client";
 
 import { useState } from "react";
-import { priceFor, splitCharge } from "@/lib/billing";
-import { money } from "@/lib/format";
-import type { Interval } from "@/lib/types";
+import { priceFor, splitCharge } from "@app/shared/billing";
+import { money } from "@app/shared/format";
+import type { Interval } from "@app/shared/types";
 import { SplitBar } from "./split";
 import { cx } from "./ui";
 

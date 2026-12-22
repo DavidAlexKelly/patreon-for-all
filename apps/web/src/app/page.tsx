@@ -2,11 +2,14 @@ import Link from "next/link";
 import { HeroSplit } from "@/components/hero-split";
 import { Print } from "@/components/print";
 import { ButtonLink } from "@/components/ui";
-import { moneyExact } from "@/lib/format";
-import { processingFee, withVat } from "@/lib/billing";
-import { seed } from "@/lib/seed";
+import { moneyExact } from "@app/shared/format";
+import { processingFee, withVat } from "@app/shared/billing";
+import { publicSlice } from "@/lib/server";
 
-export default function Home() {
+export const dynamic = "force-dynamic";
+
+export default async function Home() {
+  const creators = (await publicSlice("explore"))?.creators?.slice(0, 6) ?? [];
   const apart = 3 * processingFee(withVat(400));
   const together = processingFee(withVat(1200));
   return (
@@ -18,10 +21,10 @@ export default function Home() {
         <div className="mt-10 flex flex-wrap gap-3"><ButtonLink href="/explore">Find a creator</ButtonLink><ButtonLink href="/studio/start" look="line">Become a creator</ButtonLink></div>
       </section>
 
-      <section className="wrap py-10" aria-labelledby="creators">
+      {creators.length > 0 && <section className="wrap py-10" aria-labelledby="creators">
         <div className="mb-6 flex flex-wrap items-end justify-between gap-3"><h2 id="creators" className="text-4xl">Making something this week</h2><Link href="/explore" className="font-bold text-blue underline underline-offset-4">See all creators</Link></div>
         <ul className="grid gap-x-6 gap-y-10 sm:grid-cols-2 lg:grid-cols-3">
-          {seed.creators.map((c) => (
+          {creators.map((c) => (
             <li key={c.id}>
               <Link href={`/c/${c.slug}`} className="group block">
                 <Print motif={c.motif} seed={c.slug} className="aspect-4/3 w-full rounded-ctl" />
@@ -31,7 +34,7 @@ export default function Home() {
             </li>
           ))}
         </ul>
-      </section>
+      </section>}
 
       <section className="mt-16 bg-wash py-16">
         <div className="wrap grid items-center gap-10 lg:grid-cols-2">

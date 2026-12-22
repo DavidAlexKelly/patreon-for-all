@@ -3,18 +3,19 @@
 import { Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState } from "react";
-import { limits } from "@/config";
-import { doc } from "@/lib/doc";
-import { fileSize, fullDate, safeUrl } from "@/lib/format";
+import { limits } from "@app/shared/config";
+import { Upload as Sender } from "@/lib/upload";
+import { doc } from "@app/shared/doc";
+import { fileSize, fullDate, safeUrl } from "@app/shared/format";
 import { actions, useStore } from "@/lib/store";
-import type { Creator, Post, PostKind } from "@/lib/types";
+import type { Creator, Post, PostInput, PostKind } from "@app/shared/types";
 import { Editor } from "./editor";
 import { DocView, kinds } from "./post";
 import { AccessPicker } from "./studio";
-import { Button, Choice, Dialog, Field, Input, Select, cx, say } from "./ui";
+import { BusyButton, Button, Choice, Dialog, Field, Input, Select, cx, say } from "./ui";
 
 const accept: Partial<Record<PostKind, string>> = { image: "image/*", audio: "audio/*", video: "video/*" };
-type Draft = Omit<Post, "id" | "excerpt" | "baseLikes">;
+type Draft = Omit<PostInput, "id"> & { file?: { name: string; size: number } };
 /** Dates are entered in the creator's own time zone and stored in UTC. */
 const toLocal = (iso: string) => { const d = new Date(iso); return new Date(d.getTime() - d.getTimezoneOffset() * 60_000).toISOString().slice(0, 16); };
 
@@ -23,7 +24,7 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
   const router = useRouter();
   const tiers = s.tiers.filter((t) => t.creatorId === creator.id && !t.archived);
   const cols = s.collections.filter((c) => c.creatorId === creator.id);
-  const [d, setD] = useState<Draft>(() => post ?? { creatorId: creator.id, title: "", kind: "text", body: doc(""), access: tiers.length ? { type: "paid" } : { type: "free" }, status: "draft", date: new Date().toISOString(), collectionId: null, comments: "members" });
+  const [d, setD] = useState<Draft>(() => post ? { creatorId: post.creatorId, title: post.title, kind: post.kind, body: post.body ?? doc(""), access: post.access, status: post.status, date: post.date, collectionId: post.collectionId, comments: post.comments, linkUrl: post.linkUrl, file: post.file } : { creatorId: creator.id, title: "", kind: "text", body: doc(""), access: tiers.length ? { type: "paid" } : { type: "free" }, status: "draft", date: new Date().toISOString(), collectionId: null, comments: "members" });
   const [when, setWhen] = useState<"now" | "later">(post?.status === "scheduled" ? "later" : "now");
   const [at, setAt] = useState(() => toLocal(post?.status === "scheduled" ? post.date : new Date(Date.now() + 86_400_000).toISOString()));
   const [dirty, setDirty] = useState(false);
@@ -31,21 +32,32 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
   const [error, setError] = useState<string | null>(null);
   const [preview, setPreview] = useState(false);
   const [remove, setRemove] = useState(false);
+  const [sent, setSent] = useState<number | null>(null);
+  const [busy, setBusy] = useState(false);
   const id = useRef(post?.id);
+  const sender = useRef<Sender | null>(null);
+  // Saves wait for each other, so a slow first save can't create the post twice.
+  const line = useRef<Promise<unknown>>(Promise.resolve());
+  const save = (p: Draft) => {
+    const { file: _file, ...data } = p;
+    const next = line.current.catch(() => {}).then(async () => { const r = await actions.savePost({ ...data, title: data.title.trim(), id: id.current }); id.current = r.id; return r.id!; });
+    line.current = next;
+    return next;
+  };
   const live = post?.status === "published";
   const set = (patch: Partial<Draft>) => { setD((x) => ({ ...x, ...patch })); setDirty(true); setError(null); };
 
   // Drafts save themselves. Live and scheduled posts only change when asked.
   useEffect(() => {
     if (!dirty || (post && post.status !== "draft")) return;
+    let stale = false;
     const t = setTimeout(() => {
-      if (!d.title.trim()) return;
-      id.current = actions.savePost({ ...d, id: id.current, status: "draft" });
-      setDirty(false);
-      setSaved(true);
+      if (!d.title.trim() || busy) return;
+      save({ ...d, status: "draft" }).then(() => { setSaved(true); if (!stale) setDirty(false); }, (err: Error) => setError(err.message));
     }, 1200);
-    return () => clearTimeout(t);
-  }, [d, dirty, post]);
+    return () => { stale = true; clearTimeout(t); };
+  }, [d, dirty, post, busy]);
+  useEffect(() => () => sender.current?.pause(), []);
   useEffect(() => {
     if (!dirty) return;
     const warn = (e: BeforeUnloadEvent) => e.preventDefault();
@@ -53,14 +65,22 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
 
-  const publish = () => {
+  const publish = async () => {
+    if (sent !== null) return setError("Wait for your file to finish uploading.");
     if (!d.title.trim()) return setError("Give your post a title.");
     if (d.access.type === "tiers" && !d.access.tierIds.length) return setError("Choose at least one tier.");
-    if (["image", "audio", "video", "file"].includes(d.kind) && !d.file && !live) return setError(`Add ${d.kind === "image" ? "a picture" : `the ${kinds[d.kind].label.toLowerCase()}`} first.`);
+    if (["image", "audio", "video", "file"].includes(d.kind) && !d.file) return setError(`Add ${d.kind === "image" ? "a picture" : `the ${kinds[d.kind].label.toLowerCase()}`} first.`);
     if (d.kind === "link" && !safeUrl(d.linkUrl ?? "")) return setError("Enter the full web address, such as https://example.com");
     const later = when === "later" && !live;
     if (later && !(new Date(at) > new Date())) return setError("Choose a time in the future.");
-    const pid = actions.savePost({ ...d, title: d.title.trim(), id: id.current, status: later ? "scheduled" : "published", date: later ? new Date(at).toISOString() : live ? d.date : new Date().toISOString() });
+    setBusy(true);
+    let pid: string;
+    try {
+      pid = await save({ ...d, status: later ? "scheduled" : "published", date: later ? new Date(at).toISOString() : live ? d.date : new Date().toISOString() });
+    } catch (err) {
+      setBusy(false);
+      return setError(err instanceof Error ? err.message : "That didn't save. Try again.");
+    }
     setDirty(false);
     say(live ? "Changes saved" : later ? `Scheduled for ${fullDate(new Date(at))}` : "Published");
     router.push(later ? "/studio/posts" : `/p/${pid}`);
@@ -71,7 +91,7 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
       <div className="min-w-0 space-y-6">
         <Field label="Title">{(p) => <Input maxLength={120} value={d.title} onChange={(e) => set({ title: e.target.value })} {...p} className="font-display text-2xl font-bold" />}</Field>
         <fieldset><legend className="mb-2 font-bold">Type of post</legend><div className="flex flex-wrap gap-2">
-          {(Object.keys(kinds) as PostKind[]).map((k) => { const { label, Icon } = kinds[k]; return <button key={k} type="button" aria-pressed={d.kind === k} onClick={() => set({ kind: k, file: k === d.kind ? d.file : undefined })} className={cx("flex min-h-11 items-center gap-2 rounded-ctl px-4 font-bold", d.kind === k ? "bg-blue text-white" : "bg-wash text-deep hover:bg-line")}><Icon size={18} aria-hidden />{label}</button>; })}
+          {(Object.keys(kinds) as PostKind[]).map((k) => { const { label, Icon } = kinds[k]; return <button key={k} type="button" aria-pressed={d.kind === k} onClick={() => { if (k !== d.kind) { sender.current?.cancel(); setSent(null); set({ kind: k, file: undefined, fileId: null }); } }} className={cx("flex min-h-11 items-center gap-2 rounded-ctl px-4 font-bold", d.kind === k ? "bg-blue text-white" : "bg-wash text-deep hover:bg-line")}><Icon size={18} aria-hidden />{label}</button>; })}
         </div></fieldset>
         {["image", "audio", "video", "file"].includes(d.kind) && (
           <label className="flex min-h-24 cursor-pointer items-center gap-4 rounded-ctl border-2 border-dashed border-line p-5 hover:border-blue has-focus-visible:border-blue">
@@ -80,10 +100,17 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
               const f = e.target.files?.[0];
               if (!f) return;
               if (f.size > limits.uploadBytes) return setError(`${f.name} is over ${fileSize(limits.uploadBytes)}.`);
-              set({ file: { name: f.name, size: f.size, src: URL.createObjectURL(f) } });
+              sender.current?.cancel();
+              const up = new Sender(f, (n) => setSent(n / f.size));
+              sender.current = up;
+              setSent(0);
+              setError(null);
+              up.start().then((r) => { if (r && sender.current === up) { setSent(null); set({ file: { name: f.name, size: f.size }, fileId: r.id }); } }, (err: Error) => { if (sender.current === up) { setSent(null); setError(err.message); } });
+              e.target.value = "";
             }} />
           </label>
         )}
+        {sent !== null && <div><progress aria-label="Upload progress" max={1} value={sent} className="h-2 w-full" /><p className="text-sm text-soft">Uploading, {Math.round(sent * 100)}%</p></div>}
         {d.kind === "link" && <Field label="Web address">{(p) => <Input type="url" placeholder="https://" value={d.linkUrl ?? ""} onChange={(e) => set({ linkUrl: e.target.value })} {...p} />}</Field>}
         <div><p id="body-label" className="mb-1.5 font-bold">Text</p><Editor labelledBy="body-label" value={d.body} onChange={(body) => set({ body })} /></div>
       </div>
@@ -96,14 +123,14 @@ export function PostForm({ creator, post }: { creator: Creator; post?: Post }) {
         <Field label="Who can comment">{(p) => <Select value={d.comments} onChange={(e) => set({ comments: e.target.value as Post["comments"] })} {...p}><option value="members">Your members</option><option value="everyone">Anyone signed in who can open it</option><option value="off">Nobody</option></Select>}</Field>
         <div className="space-y-2">
           {error && <p role="alert" className="font-bold text-danger">{error}</p>}
-          <Button className="w-full" onClick={publish}>{live ? "Save changes" : when === "later" ? "Schedule" : "Publish"}</Button>
+          <Button className="w-full" disabled={busy || sent !== null} onClick={() => void publish()}>{live ? "Save changes" : when === "later" ? "Schedule" : "Publish"}</Button>
           <Button className="w-full" look="line" onClick={() => setPreview(true)}>Preview</Button>
           {(post || saved) && <Button className="w-full" look="quiet" onClick={() => setRemove(true)}>Delete</Button>}
           <p role="status" className="text-center text-sm text-soft">{post && post.status !== "draft" ? (dirty ? "You have unsaved changes" : "") : dirty ? (d.title.trim() ? "Saving draft" : "Add a title to save this draft") : saved ? "Draft saved" : ""}</p>
         </div>
       </div>
       <Dialog open={preview} onClose={() => setPreview(false)} title={d.title || "Untitled"} wide><DocView node={d.body} /></Dialog>
-      <Dialog open={remove} onClose={() => setRemove(false)} title="Delete this post?"><p>Its comments and likes go too. This can&apos;t be undone.</p><div className="mt-6 flex gap-3"><Button look="danger" onClick={() => { setDirty(false); actions.deletePosts([id.current!]); say("Post deleted"); router.push("/studio/posts"); }}>Delete post</Button><Button look="quiet" onClick={() => setRemove(false)}>Keep it</Button></div></Dialog>
+      <Dialog open={remove} onClose={() => setRemove(false)} title="Delete this post?"><p>Its comments and likes go too. This can&apos;t be undone.</p><div className="mt-6 flex gap-3"><BusyButton look="danger" onClick={async () => { setBusy(true); setDirty(false); await line.current.catch(() => {}); if (await actions.deletePosts([id.current!])) { say("Post deleted"); router.push("/studio/posts"); } else setBusy(false); }}>Delete post</BusyButton><Button look="quiet" onClick={() => setRemove(false)}>Keep it</Button></div></Dialog>
     </div>
   );
 }

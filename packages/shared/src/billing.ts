@@ -1,9 +1,9 @@
-import { pricing } from "@/config";
+import { pricing } from "./config";
 import type { Creator, Interval, Membership } from "./types";
 
 /**
- * Billing sums for display. The server must repeat every one of these before
- * charging anyone. All amounts are whole pence.
+ * Billing sums. The server charges from these and the pages show them, so both
+ * always agree. All amounts are whole pence.
  */
 
 const DAY = 86_400_000;
@@ -96,11 +96,10 @@ export interface UpcomingLine {
 }
 
 /**
- * Works out the next combined bill. A membership joined mid-cycle has already
- * paid past the billing date, so the overlap comes off its first combined charge.
+ * Works out a fan's combined bill for one billing date. A membership joined
+ * mid-cycle has already paid past that date, so the overlap comes off.
  */
-export function upcomingBill(memberships: Membership[], billingDay: number, now: Date) {
-  const date = nextBillDate(now, billingDay);
+export function billOn(date: Date, memberships: Membership[], billingDay: number) {
   const following = addMonths(date, 1, billingDay);
   const lines: UpcomingLine[] = memberships
     .filter((m) => m.status === "active" && new Date(m.paidUntil) < following)
@@ -115,3 +114,5 @@ export function upcomingBill(memberships: Membership[], billingDay: number, now:
     });
   return { date, lines, netPence: lines.reduce((a, l) => a + l.pence, 0) };
 }
+
+export const upcomingBill = (memberships: Membership[], billingDay: number, now: Date) => billOn(nextBillDate(now, billingDay), memberships, billingDay);

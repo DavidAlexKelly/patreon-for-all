@@ -17,8 +17,17 @@ export const pricing = {
   maxTierPence: 50_000,
 };
 
+/** How failed renewals are retried, in days after the first try. Access ends after the last one. */
+export const retryDays = [1, 3, 6];
+export const coolingOffDays = 14;
+export const payoutDay = 5;
+
 export const limits = {
   uploadBytes: 5 * 1024 ** 3,
+  storageBytes: 100 * 1024 ** 3,
+  partBytes: 8 * 1024 ** 2,
   messageLength: 2000,
   commentLength: 1000,
+  bulkPosts: 200,
+  pageSize: 20,
 };

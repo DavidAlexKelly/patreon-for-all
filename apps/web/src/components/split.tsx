@@ -1,5 +1,5 @@
-import { moneyExact } from "@/lib/format";
-import type { Split } from "@/lib/billing";
+import { moneyExact } from "@app/shared/format";
+import type { Split } from "@app/shared/billing";
 import { cx } from "@/lib/cx";
 
 /** The bar that shows where a payment goes. Pink is always the creator. */

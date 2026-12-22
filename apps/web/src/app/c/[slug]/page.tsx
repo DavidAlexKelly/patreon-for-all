@@ -1,12 +1,15 @@
 import type { Metadata } from "next";
-import { seed } from "@/lib/seed";
+import { publicSlice } from "@/lib/server";
+import { Give } from "@/lib/store";
 import { CreatorView } from "./view";
 
 type Props = { params: Promise<{ slug: string }> };
-export const generateStaticParams = () => seed.creators.map((c) => ({ slug: c.slug }));
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { slug } = await params;
-  const c = seed.creators.find((x) => x.slug === slug);
+  const c = (await publicSlice(`creator/${encodeURIComponent(slug)}`))?.creators?.[0];
   return c ? { title: c.name, description: c.tagline, openGraph: { title: c.name, description: c.tagline, type: "profile" } } : { title: "Creator" };
 }
-export default async function Page({ params }: Props) { return <CreatorView slug={(await params).slug} />; }
+export default async function Page({ params }: Props) {
+  const { slug } = await params, key = `creator/${encodeURIComponent(slug)}`;
+  return <Give of={key} slice={await publicSlice(key)}><CreatorView slug={slug} /></Give>;
+}
