@@ -13,7 +13,7 @@ import type { Slice } from "@app/shared/types";
 import { type ActionName, actions } from "./actions";
 import { auth, providers } from "./auth";
 import { db, sql } from "./db";
-import { env, production } from "./env";
+import { env, production, withStripe } from "./env";
 import { subscribe } from "./live";
 import { latestEmails } from "./mail";
 import { Problem } from "./problem";
@@ -21,6 +21,7 @@ import * as read from "./read";
 import { disposition, localFile, localPart, readToken } from "./storage";
 import * as uploads from "./uploads";
 import { viewerFrom } from "./viewer";
+import { handleEvent, readEvent } from "./webhooks";
 
 const asViewer = async (req: FastifyRequest) => {
   const v = await viewerFrom(req.headers);
@@ -31,13 +32,14 @@ const params = <T extends z.ZodType>(schema: T, data: unknown) => schema.parse(d
 const idParam = z.object({ id: z.string().max(80) });
 const paged = z.object({ before: z.string().max(100).optional(), creator: z.string().max(64).optional(), kind: z.string().max(10).optional() });
 
+const HOOK = "/api/webhooks/stripe";
 export async function buildApp() {
   const app = Fastify({ logger: env.NODE_ENV === "test" ? false : { level: production ? "info" : "warn", redact: ["req.headers.cookie", "req.headers.authorization"] }, trustProxy: true, bodyLimit: 4 * 1024 * 1024 });
   await app.register(helmet, { contentSecurityPolicy: { directives: { defaultSrc: ["'none'"], frameAncestors: ["'none'"] } } });
   if (env.NODE_ENV !== "test") {
     // Uploads make several requests per file, so they get their own, larger allowance.
     const uploading = (req: FastifyRequest) => /^\/api\/(uploads|blob)/.test(req.url);
-    await app.register(rateLimit, { timeWindow: "1 minute", max: (req) => (uploading(req) ? 6000 : 600), keyGenerator: (req) => `${uploading(req) ? "upload" : "page"}:${req.ip}` });
+    await app.register(rateLimit, { timeWindow: "1 minute", allowList: (req) => req.url === HOOK, max: (req) => (uploading(req) ? 6000 : 600), keyGenerator: (req) => `${uploading(req) ? "upload" : "page"}:${req.ip}` });
   }
 
   app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
@@ -52,7 +54,7 @@ export async function buildApp() {
 
   // Changes are only accepted from our own pages, whatever cookies a request carries.
   app.addHook("onRequest", async (req) => {
-    if (req.method !== "GET" && req.method !== "HEAD" && !req.url.startsWith("/api/auth/") && req.headers.origin !== env.WEB_ORIGIN) throw new Problem(403, "That request came from another site.");
+    if (req.method !== "GET" && req.method !== "HEAD" && !req.url.startsWith("/api/auth/") && req.url !== HOOK && req.headers.origin !== env.WEB_ORIGIN) throw new Problem(403, "That request came from another site.");
   });
   app.addHook("onSend", async (_req, reply) => { if (!reply.hasHeader("cache-control")) reply.header("cache-control", "private, no-store"); });
 
@@ -62,6 +64,13 @@ export async function buildApp() {
     a.addContentTypeParser("*", (_req, _payload, done) => done(null));
     const handle = toNodeHandler(auth);
     a.all("/api/auth/*", (req, reply) => { reply.hijack(); return handle(req.raw, reply.raw); });
+  });
+
+  // Stripe signs the exact bytes it sends, so they're kept as they arrive. The signature takes the place of the same-site check.
+  if (withStripe) await app.register(async (a) => {
+    a.removeAllContentTypeParsers();
+    a.addContentTypeParser("*", { parseAs: "buffer" }, (_req, body, done) => done(null, body));
+    a.post(HOOK, async (req) => { await handleEvent(readEvent(req.body as Buffer, String(req.headers["stripe-signature"] ?? ""))); return {}; });
   });
 
   // Files on local disk, reached only through signed links.
@@ -91,7 +100,7 @@ export async function buildApp() {
   });
 
   app.get("/api/health", async () => { await db.one(sql`select 1`); return { ok: true }; });
-  app.get("/api/me", async (req) => ({ ...(await read.me(await viewerFrom(req.headers))), dev: !production, providers }));
+  app.get("/api/me", async (req) => ({ ...(await read.me(await viewerFrom(req.headers))), dev: !production, providers, stripeKey: env.STRIPE_PUBLISHABLE_KEY ?? null }));
   app.get("/api/s/explore", async (req) => read.explore(await viewerFrom(req.headers)));
   app.get("/api/s/creator/:id", async (req) => read.creatorPage(await viewerFrom(req.headers), params(idParam, req.params).id, params(paged, req.query).before));
   app.get("/api/s/collection/:id", async (req) => read.collectionPage(await viewerFrom(req.headers), params(idParam, req.params).id, params(paged, req.query).before));

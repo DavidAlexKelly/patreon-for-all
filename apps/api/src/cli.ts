@@ -1,3 +1,4 @@
+import "./pretend";
 import { db, migrate, pool, sql } from "./db";
 import { env } from "./env";
 import { seed } from "./seed";

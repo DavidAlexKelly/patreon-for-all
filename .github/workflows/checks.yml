@@ -15,6 +15,10 @@ jobs:
         env: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app }
         ports: ["5432:5432"]
         options: --health-cmd "pg_isready -U app" --health-interval 2s --health-retries 30
+      # Stripe's own mock server. It checks our requests against their description of the API.
+      stripe:
+        image: stripe/stripe-mock:latest
+        ports: ["12111:12111"]
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -27,4 +31,5 @@ jobs:
       - run: npm run build
       - run: npm run typecheck
       - run: npm test
+        env: { STRIPE_MOCK_URL: "http://127.0.0.1:12111" }
       - run: npm run e2e

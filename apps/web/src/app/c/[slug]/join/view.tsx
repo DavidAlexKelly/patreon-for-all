@@ -1,8 +1,8 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SignedIn, Waiting } from "@/components/guard";
-import { PaymentPicker } from "@/components/payment";
+import { type PayForm, PaymentPicker, StripePicker } from "@/components/payment";
 import { CreatorFace } from "@/components/print";
 import { SplitBar } from "@/components/split";
 import { Button, ButtonLink, Check, Choice, Empty, useSubmit } from "@/components/ui";
@@ -23,7 +23,7 @@ function Form({ slug, tier, viewer }: { slug: string; tier?: string; viewer: Use
   const [interval, setInterval] = useState<Interval>("month");
   const [method, setMethod] = useState<PaymentMethod>(viewer.paymentMethod);
   const [agreed, setAgreed] = useState(false);
-  const [billId, setBillId] = useState<string | null>(null);
+  const [billId, setBillId] = useState<string | null>(null), [waiting, setWaiting] = useState(false), form = useRef<PayForm>(null);
   const [error, setError] = useState<string | null>(null);
   // The same key is sent if they press the button again, so a slow reply can't charge them twice.
   const [key, setKey] = useState(() => crypto.randomUUID());
@@ -31,7 +31,10 @@ function Form({ slug, tier, viewer }: { slug: string; tier?: string; viewer: Use
     if (!c || !tierId) return;
     setError(null);
     try {
-      setBillId(await actions.join({ creatorId: c.id, tierId, interval, method, key }));
+      const token = s.stripeKey ? await form.current?.token() : undefined;
+      const r = await actions.join({ creatorId: c.id, tierId, interval, method, key, token });
+      setWaiting(!!r.waiting);
+      setBillId(r.id!);
       window.scrollTo(0, 0);
     } catch (err) {
       setError(err instanceof Error ? err.message : "That didn't work. Try again.");
@@ -42,6 +45,13 @@ function Form({ slug, tier, viewer }: { slug: string; tier?: string; viewer: Use
   if (!c) return <Waiting />;
   const t = tiers.find((x) => x.id === tierId);
 
+  if (billId && waiting) return (
+    <div className="wrap max-w-2xl py-16">
+      <h1 className="text-5xl">Your bank is checking the payment</h1>
+      <p className="mt-4 text-xl">We&apos;ll email you when it&apos;s done, and {c.name} opens to you then. You don&apos;t need to pay again.</p>
+      <div className="mt-8"><ButtonLink href="/memberships">Go to your memberships</ButtonLink></div>
+    </div>
+  );
   if (billId && t) return (
     <div className="wrap max-w-2xl py-16">
       <CreatorFace motif={c.motif} slug={c.slug} size={96} />
@@ -74,7 +84,7 @@ function Form({ slug, tier, viewer }: { slug: string; tier?: string; viewer: Use
               aside={<>{money(withVat(p))} <span className="block text-sm font-normal text-soft">{per[i]}</span></>} />;
           })}
         </fieldset>
-        <PaymentPicker value={method} onChange={change(setMethod)} />
+        {s.stripeKey ? <StripePicker ref={form} viewer={viewer} pence={withVat(price)} /> : <PaymentPicker value={method} onChange={change(setMethod)} />}
       </div>
       <aside className="h-fit space-y-6 lg:sticky lg:top-6">
         <div className="rounded-xl bg-wash p-6">
@@ -88,7 +98,7 @@ function Form({ slug, tier, viewer }: { slug: string; tier?: string; viewer: Use
             ? <>Renews every month. Your next bill is on <strong>{fullDate(renews)}</strong>, with credit for any days you&apos;ve already paid for.</>
             : <>Renews {per[interval]} at {moneyExact(withVat(price))}, starting with your bill around <strong>{fullDate(renews)}</strong>.</>}</p>
           <p className="mt-3">Cancel online at any time. You have 14 days to change your mind.</p>
-          <Check required checked={agreed} onChange={(e) => setAgreed(e.target.checked)} label="I agree to this repeating payment until I cancel" />
+          <Check required checked={agreed} onChange={(e) => setAgreed(e.target.checked)} label={s.stripeKey ? "I agree to this repeating payment, using this card, until I cancel" : "I agree to this repeating payment until I cancel"} />
           {error && <p role="alert" className="mt-2 font-bold text-danger">{error}</p>}
           <Button type="submit" disabled={busy} aria-busy={busy} className="mt-3 w-full">{busy ? "Paying" : `Join and pay ${moneyExact(withVat(price))}`}</Button>
         </div>

@@ -2,6 +2,7 @@
 
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
 import type { Creator, Interval, PaymentMethod, PostInput, Report, Slice, State, Tier, User } from "@app/shared/types";
+import { approve } from "./pay";
 import { say } from "./toast";
 
 /**
@@ -16,6 +17,8 @@ interface Local extends State {
   dev: boolean;
   /** Which sign-in buttons the server is set up for. */
   providers: Provider[];
+  /** Stripe's public key. Null while payments are pretend. */
+  stripeKey: string | null;
   status: Record<string, Status>;
   message: Record<string, string>;
   lists: Record<string, { ids: string[]; next: string | null }>;
@@ -24,7 +27,7 @@ interface Local extends State {
 }
 const blank: Local = {
   viewer: null, unread: { notices: 0, messages: 0 }, people: [], creators: [], tiers: [], collections: [], posts: [], comments: [], follows: [], memberships: [], bills: [], threads: [], blocks: [],
-  notices: [], members: [], earnings: [], reports: [], audit: [], renewalsPaused: false, ready: false, dev: false, providers: [], status: {}, message: {}, lists: {}, epoch: 0,
+  notices: [], members: [], earnings: [], reports: [], audit: [], renewalsPaused: false, ready: false, dev: false, providers: [], stripeKey: null, status: {}, message: {}, lists: {}, epoch: 0,
 };
 let state = blank;
 const listeners = new Set<() => void>();
@@ -90,7 +93,7 @@ async function load(key: string, before?: string) {
 }
 let booting: Promise<void> | null = null;
 export function loadMe() {
-  return (booting ??= call<Slice & { dev: boolean; providers: Provider[] }>("GET", "me").then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
+  return (booting ??= call<Slice & { dev: boolean; providers: Provider[]; stripeKey: string | null }>("GET", "me").then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
 }
 /** Forgets everything after signing in or out, so one person never sees another's data. */
 export async function changedAccount() {
@@ -164,12 +167,19 @@ async function tryAct(name: string, input: unknown = {}, key = name): Promise<Sl
 }
 const thenMe = async (p: Promise<Slice | null>) => { const r = await p; if (r) await loadMe(); return r; };
 
+const checkPayment = (id: string, stopped: boolean) => tryAct("checkPayment", { id, stopped });
+const paidUp = async (r: Slice) => { await loadMe(); return r; };
+
 type TierInput = Omit<Tier, "id" | "creatorId"> & { id?: string };
 export const actions = {
   updateUser: (patch: Partial<Pick<User, "name" | "bio" | "billingDay" | "paymentMethod" | "notify">>) => thenMe(act("updateUser", patch)),
   deleteAccount: () => tryAct("deleteAccount"),
   follow: (creatorId: string, on: boolean) => thenMe(act("follow", { creatorId, on })),
-  join: async (input: { creatorId: string; tierId: string; interval: Interval; method: PaymentMethod; key: string }) => { const r = await tryAct("join", input); await loadMe(); return r.id!; },
+  join: async (input: { creatorId: string; tierId: string; interval: Interval; method: PaymentMethod; key: string; token?: string }) => paidUp(await approve(state.stripeKey, await tryAct("join", input), checkPayment)),
+  payBill: async (id: string) => { const r = await approve(state.stripeKey, await tryAct("payBill", { id }), checkPayment); await load("memberships"); return r; },
+  addMethod: async (token: string) => { const r = await approve(state.stripeKey, await tryAct("addMethod", { token }), (id) => tryAct("checkMethod", { id })); await loadMe(); return r; },
+  payoutPage: () => act("payoutPage"),
+  checkPayouts: () => act("checkPayouts"),
   changePlan: (membershipId: string, tierId: string, interval: Interval) => act("changePlan", { membershipId, tierId, interval }),
   setMembership: (membershipId: string, status: "active" | "paused" | "ending" | "refund") => act("setMembership", { membershipId, status }),
   like: (postId: string, on: boolean) => act("like", { postId, on }),

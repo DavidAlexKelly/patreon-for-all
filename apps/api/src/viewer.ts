@@ -26,7 +26,7 @@ export async function loadViewer(userId: string, session: { createdAt: Date; met
   const joined = new Set(follows.map((f) => f.creator_id));
   return {
     id: u.id, name: u.name, email: u.email, bio: u.bio, role: u.role === "admin" ? "admin" : u.creator_id ? "creator" : "fan", creatorId: u.creator_id ?? undefined,
-    signedInAt: new Date(session.createdAt), passkey: session.method === "passkey", billingDay: u.billing_day, paymentMethod: u.payment_method, notify: u.notify,
+    signedInAt: new Date(session.createdAt), passkey: session.method === "passkey", billingDay: u.billing_day, paymentMethod: u.payment_method, methodLabel: u.stripe_method ? u.method_label : null, notify: u.notify,
     reader: (creatorId) => ({ privileged: u.role === "admin" || u.creator_id === creatorId, follows: joined.has(creatorId), membership: byCreator.get(creatorId) }),
   };
 }

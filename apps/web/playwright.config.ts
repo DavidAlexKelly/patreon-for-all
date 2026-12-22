@@ -10,6 +10,7 @@ const env = {
 /** Starts a real server on its own freshly made database. Build both apps first. */
 export default defineConfig({
   testDir: "e2e",
+  testMatch: "site.spec.ts",
   workers: 1,
   reporter: "list",
   timeout: 60_000,

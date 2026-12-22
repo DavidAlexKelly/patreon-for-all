@@ -10,7 +10,8 @@
     "cli": "tsx --env-file-if-exists=../../.env src/cli.ts",
     "lint": "tsc --noEmit",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "stripe-check": "tsx --env-file-if-exists=../../.env test/live-check.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.8",
@@ -31,6 +32,7 @@
     "fastify": "^5.12.10",
     "nodemailer": "^11.1.0",
     "pg": "^8.23.1",
+    "stripe": "^23.4.0",
     "zod": "^4.6.7"
   }
 }

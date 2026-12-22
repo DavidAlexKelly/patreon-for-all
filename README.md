@@ -2,7 +2,7 @@
 
 A non-profit membership site. Fans pay creators monthly, and the site takes only what it costs to run.
 
-It has real accounts, posts, uploads, memberships, combined bills, messages and staff tools. **Payments are pretend for now.** The billing system is complete, but it talks to a test payment company until Stripe is connected.
+It has real accounts, posts, uploads, memberships, combined bills, messages and staff tools. **Payments are pretend until you add Stripe test keys.** With them, everything runs through Stripe's test mode, where no real money moves.
 
 ## Run it
 
@@ -37,6 +37,29 @@ Both companies have rules for how their buttons look. Ours are plain text, so ad
 
 What we keep: name, email, which Google or Apple account is connected, the public half of each passkey, and where someone is signed in. Google's and Apple's access keys are thrown away. Deleting an account or changing how you sign in needs a sign-in from the last 15 minutes. On the live site, the staff area only opens after a passkey sign-in.
 
+## Payments with Stripe
+
+Stripe holds the cards, takes the payments and pays the creators. Our own code decides who owes what and when, so there's no fee for Stripe's subscription service. Card details go straight from the browser to Stripe. We keep only Stripe's reference and a label such as "Visa ending 4242".
+
+**To turn it on in test mode:**
+
+1. Make a free account at [stripe.com](https://stripe.com) and turn on Connect in the dashboard, as a platform that pays its users. That's the part that pays creators.
+2. Copy the two test keys from Developers, API keys into `.env` as `STRIPE_SECRET_KEY` and `STRIPE_PUBLISHABLE_KEY`. Never commit them.
+3. With the database running, run `npm run stripe-check`. It tries joining, renewing, declines, bank approval, refunds and disputes with your keys, and says what worked.
+4. Restart, then join a creator with card 4242 4242 4242 4242. To see a bank ask for approval, use 4000 0027 6000 3184.
+
+To hear about disputes and dashboard refunds on your own computer, install [Stripe's command-line tool](https://docs.stripe.com/stripe-cli), run `stripe listen --forward-to localhost:3000/api/webhooks/stripe`, and put the `whsec_` secret it prints in `STRIPE_WEBHOOK_SECRET`.
+
+Sample creators have no Stripe account, so you can join them but they're never paid. Make your own creator page to try payouts.
+
+**For the live site:**
+
+- Send events to `https://your-domain/api/webhooks/stripe`: `payment_intent.*`, `setup_intent.succeeded`, `charge.refunded`, `charge.dispute.*`, `refund.failed`, `payment_method.automatically_updated` and `payment_method.detached`. Add a second destination for connected accounts with `v2.core.account[configuration.recipient].capability_status_updated`.
+- Set your own Stripe payouts to manual. Creators are paid on the 5th from the Stripe balance, and automatic payouts would empty it first.
+- Register your domain for Apple Pay and Google Pay in Stripe's payment method settings.
+
+**What it doesn't do yet:** Direct Debit is hidden with Stripe on, because Stripe doesn't yet offer it generally for automatic renewals or for payments split between creators. Creators need a UK bank account. Prices are in pounds.
+
 ## How it fits together
 
 | Folder | What it is |
@@ -54,7 +77,8 @@ Inside `apps/api`:
 | `src/billing.ts` | Joining, renewals, retries, refunds, payouts and the ledger |
 | `src/read.ts` | What each page is allowed to see. Locked posts lose their content here |
 | `src/actions.ts` | Every change someone can make, with its checks |
-| `src/payments.ts` | The only code that talks to a payment company |
+| `src/payments.ts` | What billing asks of a payment company, and the pretend one |
+| `src/stripe.ts`, `src/webhooks.ts` | The only code that talks to Stripe, and what Stripe tells us |
 | `src/storage.ts` | Files, on local disk or S3-compatible storage |
 | `src/worker.ts` | Scheduled posts, emails, renewals, payouts, reminders and tidying up |
 
@@ -62,6 +86,8 @@ Inside `apps/api`:
 
 - One combined bill per fan and period. The database refuses a second.
 - Every charge has its own key. A lost reply is looked up again, never charged again.
+- A payment is cancelled with Stripe before it's called failed, so nobody can pay for nothing.
+- Messages from Stripe are only nudges. The answer always comes from asking Stripe.
 - Ledger entries can't be changed or deleted, and each transaction must add up to zero.
 - Every change locks the fan's profile first, so two changes can't deadlock.
 - Months missed during a pause or an outage are never billed later.
@@ -72,6 +98,7 @@ Inside `apps/api`:
 | --- | --- |
 | `npm run lint` and `npm run typecheck` | Code rules and types |
 | `npm test` | Rules, access and billing on a real database, including a simulated 18 months |
+| `npm run stripe-check` | The real flows with your own Stripe test keys |
 | `npm run e2e` | Whole journeys in Chrome, on desktop and phone sizes. Run `npm run build` first |
 
 The tests wipe their own databases, `app_test` and `app_e2e`. They never touch `app`.
@@ -79,7 +106,7 @@ The tests wipe their own databases, `app_test` and `app_e2e`. They never touch `
 ## Before real people use it
 
 - **Set up email and Google sign-in.** Sign-in links need a reliable email service, because people can't get in without them.
-- **Connect Stripe.** Write a second version of the `Payments` interface, add Stripe's payment form in `components/payment.tsx`, handle its webhooks and disputes, and use Stripe Connect for creator identity checks and payouts. "Set up payouts" only marks the step as done today.
+- **Take Stripe live.** Get Stripe's agreement to one charge being split between several creators, do the live set-up above, then switch to live keys with `ALLOW_REAL_MONEY=true`.
 - **Scan uploads** for malware and known illegal images. Nothing does this yet.
 - **Get legal and tax advice.** The terms, privacy and content rules pages are outlines. The 5% rate, VAT treatment, refund rules and reminder timings need checking.
 - **Get an outside security test.**

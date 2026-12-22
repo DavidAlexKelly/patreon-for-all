@@ -48,10 +48,10 @@ export function allocate(total: number, weights: number[]) {
   return parts;
 }
 
-/** Splits each line of one combined bill. The fixed card charge is paid once and shared. */
-export function splitBill(linePence: number[]): Split[] {
+/** Splits each line of one combined bill. The card cost is paid once and shared. It's an estimate until the payment company says what it was. */
+export function splitBill(linePence: number[], feePence?: number | null): Split[] {
   const net = linePence.reduce((a, b) => a + b, 0);
-  const fees = allocate(processingFee(withVat(net)), linePence);
+  const fees = allocate(feePence ?? processingFee(withVat(net)), linePence);
   return linePence.map((pence, i) => {
     const platform = Math.min(Math.round(pence * pricing.platformRate), pence);
     const processing = Math.min(fees[i], pence - platform);
