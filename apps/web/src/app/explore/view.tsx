@@ -5,17 +5,20 @@ import Link from "next/link";
 import { useState } from "react";
 import { Print } from "@/components/print";
 import { Button, Empty, cx, inputClass } from "@/components/ui";
-import { withVat } from "@/lib/billing";
-import { money } from "@/lib/format";
-import { useStore } from "@/lib/store";
+import { withVat } from "@app/shared/billing";
+import { money } from "@app/shared/format";
+import { useSlice, useStore } from "@/lib/store";
+import { notReady } from "@/components/guard";
 
 export function Explore() {
-  const s = useStore();
+  const s = useStore(), slice = useSlice("explore");
   const [q, setQ] = useState("");
   const [cat, setCat] = useState("");
   const cats = [...new Set(s.creators.map((c) => c.category))].sort();
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const found = s.creators.filter((c) => (!cat || c.category === cat) && words.every((w) => `${c.name} ${c.person} ${c.tagline} ${c.category}`.toLowerCase().includes(w)));
+  const wait = notReady(slice);
+  if (wait) return wait;
   return (
     <div className="wrap py-10">
       <h1 className="text-5xl">Explore creators</h1>

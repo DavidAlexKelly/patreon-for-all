@@ -5,8 +5,8 @@ import { Placeholder } from "@tiptap/extensions";
 import StarterKit from "@tiptap/starter-kit";
 import { Bold, Heading2, Italic, Link2, List, ListOrdered, Quote, Redo2, Undo2 } from "lucide-react";
 import { useState } from "react";
-import { safeUrl } from "@/lib/format";
-import type { DocNode } from "@/lib/types";
+import { safeUrl } from "@app/shared/format";
+import type { DocNode } from "@app/shared/types";
 import { Button, Dialog, Field, IconButton, Input } from "./ui";
 
 export function Editor({ value, onChange, labelledBy }: { value: DocNode; onChange: (d: DocNode) => void; labelledBy: string }) {

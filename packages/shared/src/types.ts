@@ -20,6 +20,7 @@ export type Access =
 
 export type NotificationKey = "newPosts" | "comments" | "messages" | "billing";
 
+/** The signed-in person's own account. Never sent to anyone else. */
 export interface User {
   id: string;
   name: string;
@@ -28,11 +29,18 @@ export interface User {
   role: Role;
   creatorId?: string;
   twoFactor: boolean;
-  passkeys: string[];
-  suspended?: boolean;
   billingDay: number;
   paymentMethod: PaymentMethod;
-  notify: Record<NotificationKey, { email: boolean; push: boolean }>;
+  notify: Record<NotificationKey, { email: boolean; site: boolean }>;
+}
+
+/** What other people can see. Email, role and suspension are only filled in for staff. */
+export interface Person {
+  id: string;
+  name: string;
+  email?: string;
+  role?: Role;
+  suspended?: boolean;
 }
 
 export type PaymentMethod = "card" | "wallet" | "debit";
@@ -52,7 +60,6 @@ export interface Creator {
   yearly: boolean;
   yearlyDiscount: number;
   messagesFrom: "members" | "anyone" | "nobody";
-  discord: string | null;
   payoutsReady: boolean;
 }
 
@@ -63,7 +70,6 @@ export interface Tier {
   pricePence: number;
   description: string;
   benefits: string[];
-  discordRole?: string;
   archived?: boolean;
 }
 
@@ -79,23 +85,44 @@ export interface Post {
   creatorId: string;
   title: string;
   kind: PostKind;
+  /** Empty when the viewer can't open the post, as are `body`, `file` and `linkUrl`. */
   excerpt: string;
-  body: DocNode;
+  body: DocNode | null;
   access: Access;
   status: "draft" | "scheduled" | "published";
   /** Publication date, or the planned one when scheduled. */
   date: string;
   collectionId: string | null;
   comments: "everyone" | "members" | "off";
-  file?: { name: string; size: number; src?: string };
+  file?: { id: string; name: string; size: number };
   linkUrl?: string;
-  baseLikes: number;
+  open: boolean;
+  likes: number;
+  liked: boolean;
+  commentCount: number;
+}
+
+/** What a creator sends when saving a post. */
+export interface PostInput {
+  id?: string;
+  creatorId: string;
+  title: string;
+  kind: PostKind;
+  body: DocNode;
+  access: Access;
+  status: "draft" | "scheduled" | "published";
+  date: string;
+  collectionId: string | null;
+  comments: "everyone" | "members" | "off";
+  fileId?: string | null;
+  linkUrl?: string;
 }
 
 export interface Comment {
   id: string;
   postId: string;
-  userId: string;
+  /** Null when the writer has deleted their account. */
+  userId: string | null;
   text: string;
   at: string;
   parentId?: string;
@@ -111,7 +138,7 @@ export interface Membership {
   pricePence: number;
   startedAt: string;
   paidUntil: string;
-  status: "active" | "paused" | "ending" | "past_due";
+  status: "active" | "paused" | "ending" | "past_due" | "ended";
   /** A requested plan change. It starts, and is first charged, on the next bill. */
   next?: { tierId: string; interval: Interval; pricePence: number };
 }
@@ -127,8 +154,9 @@ export interface Bill {
   userId: string;
   date: string;
   lines: BillLine[];
+  vatPence: number;
   method: PaymentMethod;
-  status: "paid" | "refunded" | "failed";
+  status: "open" | "paid" | "refunded" | "failed";
 }
 
 export interface Message {
@@ -140,14 +168,17 @@ export interface Message {
 
 export interface Thread {
   id: string;
-  users: [string, string];
+  /** The other person, or null if they closed their account. */
+  otherId: string | null;
   messages: Message[];
-  readBy: Record<string, number>;
+  last: { text: string; at: string } | null;
+  unread: boolean;
+  /** Why messages can't be sent, if they can't. */
+  closed: "you_blocked" | "blocked" | null;
 }
 
 export interface Notice {
   id: string;
-  userId: string;
   type: "post" | "comment" | "message" | "billing" | "member";
   text: string;
   href: string;
@@ -157,23 +188,21 @@ export interface Notice {
 
 export interface Member {
   id: string;
-  creatorId: string;
   name: string;
   email: string;
   tierId: string | null;
   interval: Interval | null;
   joined: string;
   totalPence: number;
-  status: "active" | "past_due" | "ending" | "free";
+  status: "active" | "past_due" | "ending" | "free" | "invited";
 }
 
 export interface EarningsMonth {
-  creatorId: string;
-  month: string;
+  id: string;
   grossPence: number;
-  charges: number;
   refundsPence: number;
   payoutDate: string | null;
+  split: { creator: number; processing: number; platform: number };
 }
 
 export interface Report {
@@ -184,9 +213,11 @@ export interface Report {
   href: string;
   reason: string;
   detail: string;
-  by: string;
+  by: string | null;
   at: string;
   status: "open" | "dismissed" | "removed";
+  /** The reported conversation, for staff. */
+  messages?: Message[];
 }
 
 export interface AuditEntry {
@@ -196,25 +227,38 @@ export interface AuditEntry {
   action: string;
 }
 
+/** Everything the pages draw from. The server sends slices of it, and the browser merges them. */
 export interface State {
-  version: number;
-  viewerId: string | null;
-  users: User[];
+  viewer: User | null;
+  unread: { notices: number; messages: number };
+  people: Person[];
   creators: Creator[];
   tiers: Tier[];
   collections: Collection[];
   posts: Post[];
   comments: Comment[];
-  follows: { userId: string; creatorId: string }[];
-  likes: { userId: string; postId: string }[];
+  /** Creators the viewer has joined, free or paid. */
+  follows: string[];
   memberships: Membership[];
   bills: Bill[];
   threads: Thread[];
-  blocks: { by: string; userId: string }[];
+  /** People the viewer has blocked. */
+  blocks: string[];
   notices: Notice[];
   members: Member[];
   earnings: EarningsMonth[];
   reports: Report[];
   audit: AuditEntry[];
   renewalsPaused: boolean;
+}
+
+export interface Slice extends Partial<State> {
+  /** The ids on this page of a list, in order. */
+  list?: string[];
+  /** Pass back as `before` to get the next page. */
+  next?: string | null;
+  /** Ids that no longer exist. */
+  gone?: string[];
+  /** The id of something an action just made. */
+  id?: string;
 }

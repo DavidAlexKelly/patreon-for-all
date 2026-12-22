@@ -2,19 +2,19 @@
 
 import { FileSpreadsheet, Pause, Play, Trash2, Upload } from "lucide-react";
 import { useRouter } from "next/navigation";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AccessSelect, Studio } from "@/components/studio";
-import { Button, IconButton, Input, Select, cx, say } from "@/components/ui";
-import { limits } from "@/config";
+import { BusyButton, Button, IconButton, Input, Select, cx, say } from "@/components/ui";
+import { limits } from "@app/shared/config";
 import { csvObjects, download, toCsv } from "@/lib/csv";
-import { doc } from "@/lib/doc";
-import { fileSize, plural } from "@/lib/format";
-import { actions, useStore } from "@/lib/store";
-import { accessFrom } from "@/lib/studio";
-import type { Access, Creator, PostKind } from "@/lib/types";
+import { doc } from "@app/shared/doc";
+import { fileSize, plural } from "@app/shared/format";
+import { actions, call, useStore } from "@/lib/store";
+import { accessFrom } from "@/lib/access-code";
+import { Upload as Sender } from "@/lib/upload";
+import type { Access, Creator, PostInput, PostKind } from "@app/shared/types";
 
-interface Item { id: string; name: string; size: number; url: string; kind: PostKind; sent: number; state: "sending" | "paused" | "done" | "failed"; title: string; access: Access; collectionId: string; date: string; note?: string }
-const kindOf = (f: File): PostKind => (f.type.startsWith("image/") ? "image" : f.type.startsWith("audio/") ? "audio" : f.type.startsWith("video/") ? "video" : "file");
+interface Item { id: string; fileId?: string; name: string; size: number; kind: PostKind; sent: number; state: "waiting" | "sending" | "paused" | "done" | "failed" | "stuck"; title: string; access: Access; collectionId: string; date: string; note?: string }
 const titleFrom = (n: string) => { const t = n.replace(/\.[^.]+$/, "").replace(/[_-]+/g, " ").trim(); return t.charAt(0).toUpperCase() + t.slice(1); };
 const AT_ONCE = 3;
 
@@ -29,22 +29,28 @@ function Queue({ creator }: { creator: Creator }) {
   const [offline, setOffline] = useState(false);
   const [csvNote, setCsvNote] = useState<string | null>(null);
   const patch = (id: string, p: Partial<Item>) => setItems((l) => l.map((i) => (i.id === id ? { ...i, ...p } : i)));
-  const sending = items.some((i) => i.state === "sending");
+  const sending = items.some((i) => i.state === "sending" || i.state === "waiting");
+  const senders = useRef(new Map<string, Sender>());
   const good = items.filter((i) => i.state !== "failed"), done = good.filter((i) => i.state === "done");
 
-  // Stands in for multipart uploads. A real chunk uploader reports the same progress numbers.
+  const running = useRef(new Set<string>());
+  // Keeps a few files moving at once. Each one sends its own parts and can pick up where it stopped.
   useEffect(() => {
-    if (!sending || offline) return;
-    const t = setInterval(() => setItems((l) => {
-      let slots = AT_ONCE;
-      return l.map((i) => {
-        if (i.state !== "sending" || slots-- <= 0) return i;
-        const sent = Math.min(i.size, i.sent + Math.max(256 * 1024, i.size / 12));
-        return { ...i, sent, state: sent >= i.size ? "done" : "sending" };
-      });
-    }), 150);
-    return () => clearInterval(t);
-  }, [sending, offline]);
+    const free = AT_ONCE - items.filter((i) => i.state === "sending").length;
+    const next = items.filter((i) => i.state === "waiting" && !running.current.has(i.id)).slice(0, Math.max(0, free));
+    if (!next.length) return;
+    for (const i of next) {
+      running.current.add(i.id);
+      senders.current.get(i.id)?.start().finally(() => running.current.delete(i.id)).then(
+        (r) => { if (r) patch(i.id, { state: "done", fileId: r.id, kind: r.kind }); },
+        (err: Error) => patch(i.id, { state: "stuck", note: err.message }),
+      );
+    }
+    const ids = new Set(next.map((i) => i.id));
+    setItems((l) => l.map((i) => (ids.has(i.id) ? { ...i, state: "sending" } : i)));
+  }, [items]);
+  useEffect(() => { const all = senders.current; return () => all.forEach((x) => x.pause()); }, []);
+  const pause = (i: Item) => { if (i.state === "sending" || i.state === "waiting") { senders.current.get(i.id)?.pause(); running.current.delete(i.id); patch(i.id, { state: "paused" }); } else if (i.state === "paused" || i.state === "stuck") patch(i.id, { state: "waiting", note: undefined }); };
   useEffect(() => {
     const off = () => setOffline(true), on = () => setOffline(false);
     window.addEventListener("offline", off); window.addEventListener("online", on);
@@ -57,20 +63,22 @@ function Queue({ creator }: { creator: Creator }) {
     return () => window.removeEventListener("beforeunload", warn);
   }, [items.length]);
 
-  const add = (files: FileList | File[]) => setItems((l) => [...l, ...[...files].map((f): Item => {
+  const add = (files: FileList | File[]) => { const l = items, fresh = [...files].map((f): Item => {
     const problem = f.size > limits.uploadBytes ? `Over ${fileSize(limits.uploadBytes)}` : f.size === 0 ? "This file is empty" : l.some((i) => i.name === f.name && i.size === f.size) ? "Already in the list" : undefined;
-    return { id: crypto.randomUUID(), name: f.name, size: f.size, url: problem ? "" : URL.createObjectURL(f), kind: kindOf(f), sent: 0, state: problem ? "failed" : "sending", note: problem, title: titleFrom(f.name), access: tiers.length ? { type: "paid" } : { type: "free" }, collectionId: "", date: "" };
-  })]);
-  const drop = (i: Item) => { if (i.url) URL.revokeObjectURL(i.url); setItems((l) => l.filter((x) => x.id !== i.id)); };
+    const id = crypto.randomUUID();
+    if (!problem) senders.current.set(id, new Sender(f, (sent) => patch(id, { sent })));
+    return { id, name: f.name, size: f.size, kind: "file", sent: 0, state: problem ? "failed" : "waiting", note: problem, title: titleFrom(f.name), access: tiers.length ? { type: "paid" } : { type: "free" }, collectionId: "", date: "" };
+  }); setItems((now) => [...now, ...fresh]); };
+  const drop = (i: Item) => { senders.current.get(i.id)?.cancel(); senders.current.delete(i.id); if (i.fileId) void call("DELETE", `uploads/${i.fileId}`).catch(() => {}); setItems((l) => l.filter((x) => x.id !== i.id)); };
 
   const readCsv = async (f: File) => {
     const rows = csvObjects(await f.text());
     const byName = new Map(rows.filter((r) => r.file).map((r) => [r.file.toLowerCase(), r]));
-    let hit = 0;
-    const next = items.map((i) => {
+    const hit = items.filter((i) => byName.has(i.name.toLowerCase())).length;
+    // Works on the list as it is now, because uploads may have finished while the file was being read.
+    setItems((now) => now.map((i) => {
       const r = byName.get(i.name.toLowerCase());
       if (!r) return i;
-      hit += 1;
       const tier = tiers.find((t) => t.name.toLowerCase() === r.access?.toLowerCase());
       const word = r.access?.toLowerCase() ?? "";
       return {
@@ -78,18 +86,20 @@ function Queue({ creator }: { creator: Creator }) {
         access: tier ? accessFrom(`tier:${tier.id}`) : ["public", "free", "paid"].includes(word) ? accessFrom(word) : i.access,
         collectionId: cols.find((x) => x.name.toLowerCase() === r.collection?.toLowerCase())?.id ?? i.collectionId,
       };
-    });
-    setItems(next);
+    }));
     setCsvNote(hit ? `Filled in ${plural(hit, "file")} from ${f.name}.` : `Nothing in ${f.name} matched. It needs a "file" column with the exact file names.`);
   };
   const spread = (days: number) => { const start = Date.now() + 86_400_000; let n = 0; setItems((l) => l.map((i) => (i.state === "failed" ? i : { ...i, date: new Date(start + n++ * days * 86_400_000).toISOString().slice(0, 10) }))); };
 
-  const publish = (draft: boolean) => {
+  const publish = async (draft: boolean) => {
     const now = new Date().toISOString();
-    actions.publishMany(creator.id, good.map((i) => {
+    const posts = good.map((i): Omit<PostInput, "id"> => {
       const date = i.date ? new Date(`${i.date}T09:00:00`).toISOString() : now;
-      return { creatorId: creator.id, title: i.title.trim() || titleFrom(i.name), kind: i.kind, body: doc(""), access: i.access, status: draft ? "draft" as const : date > now ? "scheduled" as const : "published" as const, date, collectionId: i.collectionId || null, comments: "members" as const, file: { name: i.name, size: i.size, src: i.url } };
-    }));
+      return { creatorId: creator.id, title: i.title.trim() || titleFrom(i.name), kind: i.kind, body: doc(""), access: i.access, status: draft ? "draft" as const : date > now ? "scheduled" as const : "published" as const, date, collectionId: i.collectionId || null, comments: "members" as const, fileId: i.fileId };
+    });
+    for (let n = 0; n < posts.length; n += limits.bulkPosts) if (!(await actions.publishMany(posts.slice(n, n + limits.bulkPosts)))) return;
+    setItems([]);
+    senders.current.clear();
     say(draft ? `${plural(good.length, "draft")} saved` : `${plural(good.length, "post")} published or scheduled`);
     router.push("/studio/posts");
   };
@@ -106,7 +116,7 @@ function Queue({ creator }: { creator: Creator }) {
       {items.length > 0 && <>
         <div className="mt-8 flex flex-wrap items-center gap-2">
           <p role="status" className="mr-auto font-bold">{done.length} of {plural(good.length, "file")} uploaded</p>
-          <Button small look="quiet" onClick={() => setItems((l) => l.map((i) => ({ ...i, state: i.state === "sending" || i.state === "paused" ? (sending ? "paused" : "sending") : i.state })))} disabled={ready}>{sending ? <><Pause size={16} />Pause all</> : <><Play size={16} />Resume all</>}</Button>
+          <Button small look="quiet" onClick={() => items.filter((i) => (sending ? i.state === "sending" || i.state === "waiting" : i.state === "paused" || i.state === "stuck")).forEach(pause)} disabled={ready}>{sending ? <><Pause size={16} />Pause all</> : <><Play size={16} />Resume all</>}</Button>
           <Button small look="quiet" onClick={() => download("titles.csv", toCsv([["file", "title", "access", "collection", "date"], ...good.map((i) => [i.name, i.title, i.access.type, "", i.date])]))}><FileSpreadsheet size={16} />Download as CSV</Button>
           <label className="inline-flex min-h-10 items-center gap-2 rounded-ctl px-3 text-sm font-bold text-blue hover:bg-wash has-focus-visible:outline-3"><FileSpreadsheet size={16} aria-hidden />Fill in from CSV<input type="file" accept=".csv,text/csv" className="sr-only" onChange={(e) => { const f = e.target.files?.[0]; if (f) void readCsv(f); e.target.value = ""; }} /></label>
         </div>
@@ -120,8 +130,8 @@ function Queue({ creator }: { creator: Creator }) {
           <li key={i.id} className="py-4">
             <div className="flex items-center gap-2">
               <p className="min-w-0 flex-1 truncate text-sm">{i.name} <span className="text-soft">{fileSize(i.size)}</span></p>
-              <span className={cx("text-sm", i.state === "failed" && "font-bold text-danger")}>{i.state === "failed" ? i.note : i.state === "done" ? "Uploaded" : `${i.state === "paused" ? "Paused at " : ""}${Math.round((i.sent / i.size) * 100)}%`}</span>
-              {(i.state === "sending" || i.state === "paused") && <IconButton label={i.state === "sending" ? `Pause ${i.name}` : `Resume ${i.name}`} onClick={() => patch(i.id, { state: i.state === "sending" ? "paused" : "sending" })}>{i.state === "sending" ? <Pause size={18} /> : <Play size={18} />}</IconButton>}
+              <span className={cx("text-sm", (i.state === "failed" || i.state === "stuck") && "font-bold text-danger")}>{i.state === "failed" || i.state === "stuck" ? i.note : i.state === "done" ? "Uploaded" : `${i.state === "paused" ? "Paused at " : ""}${Math.round((i.sent / i.size) * 100)}%`}</span>
+              {i.state !== "done" && i.state !== "failed" && <IconButton label={i.state === "sending" || i.state === "waiting" ? `Pause ${i.name}` : `${i.state === "stuck" ? "Try again:" : "Resume"} ${i.name}`} onClick={() => pause(i)}>{i.state === "sending" || i.state === "waiting" ? <Pause size={18} /> : <Play size={18} />}</IconButton>}
               <IconButton label={`Remove ${i.name}`} onClick={() => drop(i)}><Trash2 size={18} /></IconButton>
             </div>
             {i.state !== "failed" && <>
@@ -131,9 +141,8 @@ function Queue({ creator }: { creator: Creator }) {
             </>}
           </li>
         ))}</ul>
-        <div className="sticky bottom-15 -mx-2 mt-4 flex flex-wrap items-center gap-3 border-t-2 border-line bg-white p-3 md:bottom-0"><Button disabled={!ready} onClick={() => publish(false)}>Publish {plural(good.length, "post")}</Button><Button look="line" disabled={!ready} onClick={() => publish(true)}>Save as drafts</Button><p className="text-sm text-soft">{ready ? "Posts with a future date go out at 9am that day." : "You can publish when every file has uploaded."}</p></div>
+        <div className="sticky bottom-15 -mx-2 mt-4 flex flex-wrap items-center gap-3 border-t-2 border-line bg-white p-3 md:bottom-0"><BusyButton disabled={!ready} onClick={() => publish(false)}>Publish {plural(good.length, "post")}</BusyButton><BusyButton look="line" disabled={!ready} onClick={() => publish(true)}>Save as drafts</BusyButton><p className="text-sm text-soft">{ready ? "Posts with a future date go out at 9am that day." : "You can publish when every file has uploaded."}</p></div>
       </>}
-      <p className="mt-6 text-sm text-soft">Demo only. Files stay in this browser and are forgotten when you reload the page.</p>
     </>
   );
 }

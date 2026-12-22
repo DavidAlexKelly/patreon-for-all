@@ -1,6 +1,6 @@
 "use client";
 import { Choice } from "./ui";
-import type { PaymentMethod } from "@/lib/types";
+import type { PaymentMethod } from "@app/shared/types";
 
 export const methodName: Record<PaymentMethod, string> = { card: "Card ending 4242", wallet: "Apple Pay or Google Pay", debit: "Direct Debit, account ending 6789" };
 
@@ -12,7 +12,7 @@ export function PaymentPicker({ value, onChange }: { value: PaymentMethod; onCha
       <Choice name="method" label="Direct Debit" detail="From a UK bank account. Usually costs creators less." checked={value === "debit"} onChange={() => onChange("debit")} />
       <Choice name="method" label="Card" detail="Test card ending 4242" checked={value === "card"} onChange={() => onChange("card")} />
       <Choice name="method" label="Apple Pay or Google Pay" detail="Approve on your phone or computer" checked={value === "wallet"} onChange={() => onChange("wallet")} />
-      <p className="rounded-ctl bg-butter p-3 text-sm">Demo only. Stripe&apos;s secure payment form will go here, so there&apos;s nothing to type.</p>
+      <p className="rounded-ctl bg-butter p-3 text-sm">Test mode. No money moves. Stripe&apos;s secure payment form will go here.</p>
     </fieldset>
   );
 }

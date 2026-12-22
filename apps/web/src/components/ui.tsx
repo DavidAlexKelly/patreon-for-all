@@ -4,9 +4,10 @@ import { X } from "lucide-react";
 import Link from "next/link";
 import {
   type ButtonHTMLAttributes, type InputHTMLAttributes, type ReactNode, type SelectHTMLAttributes, type TextareaHTMLAttributes,
-  useEffect, useId, useRef, useSyncExternalStore,
+  useEffect, useId, useRef, useState, useSyncExternalStore,
 } from "react";
 import { cx } from "@/lib/cx";
+import { currentToast, onToast, say } from "@/lib/toast";
 
 export { cx };
 
@@ -100,6 +101,17 @@ export function Dialog({ open, onClose, title, children, wide }: { open: boolean
   );
 }
 
+/** A button that can't be pressed again until its work finishes. */
+export function BusyButton({ onClick, disabled, children, ...p }: Omit<Parameters<typeof Button>[0], "onClick"> & { onClick: () => Promise<unknown> }) {
+  const [busy, setBusy] = useState(false);
+  return <Button {...p} disabled={disabled || busy} aria-busy={busy} onClick={() => { setBusy(true); void onClick().finally(() => setBusy(false)); }}>{children}</Button>;
+}
+/** Runs a form's work once at a time. Returns whether it's working and a submit handler. */
+export function useSubmit(work: () => Promise<unknown>) {
+  const [busy, setBusy] = useState(false);
+  return [busy, (e: { preventDefault: () => void; stopPropagation: () => void }) => { e.preventDefault(); e.stopPropagation(); if (busy) return; setBusy(true); void work().finally(() => setBusy(false)); }] as const;
+}
+
 export function Empty({ title, children, action }: { title: string; children?: ReactNode; action?: ReactNode }) {
   return (
     <div className="rounded-xl border-2 border-dashed border-line px-6 py-12 text-center">
@@ -123,22 +135,10 @@ export function Tabs({ items, value, onChange, label }: { items: { id: string; l
   );
 }
 
-/* Short confirmations, announced to screen readers. */
-let toast = { text: "", n: 0 };
-let timer: ReturnType<typeof setTimeout> | undefined;
-const subs = new Set<() => void>();
-const empty = { text: "", n: 0 };
-export function say(text: string) {
-  clearTimeout(timer);
-  toast = { text, n: toast.n + 1 };
-  subs.forEach((f) => f());
-  timer = setTimeout(() => {
-    toast = { text: "", n: toast.n };
-    subs.forEach((f) => f());
-  }, 5000);
-}
+export { say };
+const quiet = { text: "", n: 0 };
 export function Toaster() {
-  const t = useSyncExternalStore((f) => { subs.add(f); return () => subs.delete(f); }, () => toast, () => empty);
+  const t = useSyncExternalStore(onToast, currentToast, () => quiet);
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-0 bottom-20 z-50 flex justify-center px-4 md:bottom-6">
       {t.text && <p key={t.n} className="rounded-ctl bg-ink px-5 py-3 font-bold text-white">{t.text}</p>}

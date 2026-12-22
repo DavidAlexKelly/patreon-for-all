@@ -1,5 +1,5 @@
 import { useId } from "react";
-import type { Motif } from "@/lib/types";
+import type { Motif } from "@app/shared/types";
 
 /**
  * Placeholder artwork, drawn like a three-ink print: flat shapes, a dot screen

@@ -6,9 +6,15 @@ on:
 permissions:
   contents: read
 jobs:
-  web:
+  checks:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
+    services:
+      db:
+        image: postgres:16
+        env: { POSTGRES_USER: app, POSTGRES_PASSWORD: app, POSTGRES_DB: app }
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -U app" --health-interval 2s --health-retries 30
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -16,8 +22,9 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - run: psql postgres://app:app@localhost:5432/app -f scripts/test-databases.sql
       - run: npm run lint
-      - run: npm test
       - run: npm run build
       - run: npm run typecheck
+      - run: npm test
       - run: npm run e2e

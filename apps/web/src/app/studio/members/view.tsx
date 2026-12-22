@@ -5,16 +5,15 @@ import { useState } from "react";
 import { Studio } from "@/components/studio";
 import { Button, ButtonLink, Empty, Input, Select, Tag, say } from "@/components/ui";
 import { download, toCsv } from "@/lib/csv";
-import { fullDate, intervalName, moneyExact, plural } from "@/lib/format";
+import { fullDate, intervalName, moneyExact, plural } from "@app/shared/format";
 import { useStore } from "@/lib/store";
-import { membersOf } from "@/lib/studio";
 
-const statusName = { active: "Active", past_due: "Payment failed", ending: "Ending or paused", free: "Free" };
+const statusName = { active: "Active", past_due: "Payment failed", ending: "Ending or paused", free: "Free", invited: "Invited" };
 export function Members() {
   const s = useStore();
   const [q, setQ] = useState(""), [tier, setTier] = useState(""), [status, setStatus] = useState(""), [sort, setSort] = useState("joined");
   return <Studio title="Members">{(c) => {
-    const tiers = s.tiers.filter((t) => t.creatorId === c.id), all = membersOf(s, c.id);
+    const tiers = s.tiers.filter((t) => t.creatorId === c.id), all = s.members;
     const tierName = (id: string | null) => tiers.find((t) => t.id === id)?.name ?? "Free";
     const list = all.filter((m) => `${m.name} ${m.email}`.toLowerCase().includes(q.toLowerCase()) && (!tier || (tier === "free" ? !m.tierId : m.tierId === tier)) && (!status || m.status === status))
       .sort((a, b) => (sort === "name" ? a.name.localeCompare(b.name) : sort === "total" ? b.totalPence - a.totalPence : b.joined.localeCompare(a.joined)));

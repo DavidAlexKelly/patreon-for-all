@@ -1,0 +1,55 @@
+import { randomUUID } from "node:crypto";
+import type { FastifyInstance } from "fastify";
+import { doc } from "@app/shared/doc";
+import type { Slice } from "@app/shared/types";
+import { buildApp } from "../src/app";
+import { auth } from "../src/auth";
+import { db, sql } from "../src/db";
+
+export const origin = "http://localhost:3000";
+let app: FastifyInstance;
+export const server = async () => (app ??= await buildApp());
+let n = 0;
+
+export interface Session { id: string; email: string; creatorId: string; get: (url: string) => Promise<{ status: number; body: Slice & { error?: string }; raw: string; headers: Record<string, unknown> }>; act: (name: string, input?: unknown) => ReturnType<Session["get"]>; send: (method: "POST" | "DELETE", url: string, body?: unknown) => ReturnType<Session["get"]> }
+
+export function session(cookie: string, id = "", email = "", creatorId = ""): Session {
+  const go = async (method: "GET" | "POST" | "DELETE", url: string, payload?: unknown) => {
+    const r = await (await server()).inject({ method, url, headers: { cookie, origin }, ...(payload === undefined ? {} : { payload: payload as object }) });
+    return { status: r.statusCode, raw: r.body, headers: r.headers, body: r.headers["content-type"]?.toString().includes("json") ? r.json() : {} };
+  };
+  return { id, email, creatorId, get: (url) => go("GET", url), act: (name, input = {}) => go("POST", `/api/a/${name}`, input), send: go };
+}
+export const stranger = session("");
+
+export async function person(name = "Person"): Promise<Session> {
+  const email = `${name.toLowerCase().replace(/\W/g, "")}${++n}-${randomUUID().slice(0, 6)}@example.com`;
+  const { user } = await auth.api.signUpEmail({ body: { name, email, password: "correct horse battery" } });
+  await db.run(sql`update "user" set "emailVerified" = true where id = ${user.id}`);
+  const r = await auth.api.signInEmail({ body: { email, password: "correct horse battery" }, asResponse: true });
+  return session(r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), user.id, email);
+}
+/** A creator with two tiers, £5 and £10, ready to be paid. */
+export async function creator(name = "Maker") {
+  const p = await person(name);
+  await p.act("becomeCreator", { name: `${name} ${++n}`, category: "Comics", tagline: "Things" });
+  const c = (await db.one(sql`select id, slug from creators where user_id = ${p.id}`))!;
+  await p.act("updateCreator", { payoutsReady: true });
+  await p.act("saveTier", { name: "Five", pricePence: 500, description: "", benefits: [] });
+  const { body } = await p.act("saveTier", { name: "Ten", pricePence: 1000, description: "", benefits: [] });
+  return { ...p, creatorId: c.id as string, slug: c.slug as string, five: body.tiers![0].id, ten: body.tiers![1].id };
+}
+export const draft = (over: object = {}) => ({ title: "A post", kind: "text", body: doc("SECRET-WORDS"), access: { type: "paid" }, status: "published", date: new Date().toISOString(), collectionId: null, comments: "members", ...over });
+export const joining = (c: { creatorId: string; five: string }, over: object = {}) => ({ creatorId: c.creatorId, tierId: c.five, interval: "month" as const, method: "card" as const, key: randomUUID(), ...over });
+export async function upload(p: Session, name: string, data: Buffer) {
+  const start = JSON.parse((await p.send("POST", "/api/uploads", { name, size: data.length })).raw);
+  const numbers = Array.from({ length: start.parts }, (_, i) => i + 1);
+  const { urls } = JSON.parse((await p.send("POST", `/api/uploads/${start.id}/parts`, { numbers })).raw);
+  const parts = [];
+  for (const number of numbers) {
+    const r = await (await server()).inject({ method: "PUT", url: urls[number - 1], headers: { origin, "content-type": "application/octet-stream" }, payload: data.subarray((number - 1) * start.partBytes, number * start.partBytes) });
+    parts.push({ number, etag: String(r.headers.etag) });
+  }
+  const done = await p.send("POST", `/api/uploads/${start.id}/finish`, { parts });
+  return { status: done.status, ...(JSON.parse(done.raw) as { id: string; kind: string; error?: string }) };
+}

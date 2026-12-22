@@ -1,8 +1,8 @@
 import type { Metadata } from "next";
 import { SplitBar } from "@/components/split";
 import { ButtonLink } from "@/components/ui";
-import { pricing } from "@/config";
-import { priceFor, splitBill, splitCharge, sumSplits } from "@/lib/billing";
+import { pricing } from "@app/shared/config";
+import { priceFor, splitBill, splitCharge, sumSplits } from "@app/shared/billing";
 
 export const metadata: Metadata = { title: "Where the money goes" };
 const pct = (n: number) => `${+(n * 100).toFixed(1)}%`;
