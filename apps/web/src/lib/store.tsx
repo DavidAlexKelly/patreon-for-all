@@ -9,10 +9,13 @@ import { say } from "./toast";
  * `useSlice`, slices merge into one store, and `useStore` reads from it.
  */
 type Status = "ok" | "missing" | "denied" | "error";
+export type Provider = "google" | "apple";
 interface Local extends State {
   /** False until we know whether anyone is signed in. */
   ready: boolean;
   dev: boolean;
+  /** Which sign-in buttons the server is set up for. */
+  providers: Provider[];
   status: Record<string, Status>;
   message: Record<string, string>;
   lists: Record<string, { ids: string[]; next: string | null }>;
@@ -21,7 +24,7 @@ interface Local extends State {
 }
 const blank: Local = {
   viewer: null, unread: { notices: 0, messages: 0 }, people: [], creators: [], tiers: [], collections: [], posts: [], comments: [], follows: [], memberships: [], bills: [], threads: [], blocks: [],
-  notices: [], members: [], earnings: [], reports: [], audit: [], renewalsPaused: false, ready: false, dev: false, status: {}, message: {}, lists: {}, epoch: 0,
+  notices: [], members: [], earnings: [], reports: [], audit: [], renewalsPaused: false, ready: false, dev: false, providers: [], status: {}, message: {}, lists: {}, epoch: 0,
 };
 let state = blank;
 const listeners = new Set<() => void>();
@@ -53,7 +56,10 @@ function merge(s: Local, slice: Slice, key = ""): Local {
   return out;
 }
 
-class Refused extends Error { constructor(readonly status: number, message: string) { super(message); } }
+export class Refused extends Error {
+  /** `again` means signing in again will fix it. */
+  constructor(readonly status: number, message: string, readonly again = false) { super(message); }
+}
 export async function call<T = Slice>(method: string, path: string, body?: unknown): Promise<T> {
   let r: Response;
   try {
@@ -62,7 +68,7 @@ export async function call<T = Slice>(method: string, path: string, body?: unkno
     throw new Refused(0, "You seem to be offline. Check your connection and try again.");
   }
   const data = await r.json().catch(() => null);
-  if (!r.ok || !data) throw new Refused(r.status, data?.error ?? "The site isn't responding. Try again in a minute.");
+  if (!r.ok || !data) throw new Refused(r.status, data?.error ?? "The site isn't responding. Try again in a minute.", !!data?.again);
   return data as T;
 }
 
@@ -84,7 +90,7 @@ async function load(key: string, before?: string) {
 }
 let booting: Promise<void> | null = null;
 export function loadMe() {
-  return (booting ??= call<Slice & { dev: boolean }>("GET", "me").then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
+  return (booting ??= call<Slice & { dev: boolean; providers: Provider[] }>("GET", "me").then((m) => set({ ...merge(state, m), ready: true }), () => set({ ...state, ready: true })).finally(() => { booting = null; }));
 }
 /** Forgets everything after signing in or out, so one person never sees another's data. */
 export async function changedAccount() {
@@ -161,7 +167,7 @@ const thenMe = async (p: Promise<Slice | null>) => { const r = await p; if (r) a
 type TierInput = Omit<Tier, "id" | "creatorId"> & { id?: string };
 export const actions = {
   updateUser: (patch: Partial<Pick<User, "name" | "bio" | "billingDay" | "paymentMethod" | "notify">>) => thenMe(act("updateUser", patch)),
-  deleteAccount: (password: string) => tryAct("deleteAccount", { password }),
+  deleteAccount: () => tryAct("deleteAccount"),
   follow: (creatorId: string, on: boolean) => thenMe(act("follow", { creatorId, on })),
   join: async (input: { creatorId: string; tierId: string; interval: Interval; method: PaymentMethod; key: string }) => { const r = await tryAct("join", input); await loadMe(); return r.id!; },
   changePlan: (membershipId: string, tierId: string, interval: Interval) => act("changePlan", { membershipId, tierId, interval }),

@@ -1,10 +1,10 @@
 "use client";
 
 import { usePathname } from "next/navigation";
-import type { ReactNode } from "react";
+import { type ReactNode, useState } from "react";
 import type { Creator, User } from "@app/shared/types";
-import { useSlice, useStore } from "@/lib/store";
-import { BusyButton, ButtonLink, Empty } from "./ui";
+import { actions, useSlice, useStore } from "@/lib/store";
+import { BusyButton, Button, ButtonLink, Empty, Field, Input, useSubmit } from "./ui";
 
 /** Page guards. They guide people to the right place. The server enforces the rules. */
 export const Waiting = () => <div className="wrap py-16" role="status"><span className="sr-only">Loading</span><div className="h-10 w-64 rounded-ctl bg-wash" /><div className="mt-6 h-64 rounded-xl bg-wash" /></div>;
@@ -23,10 +23,24 @@ function Load({ of, children }: { of: string; children: () => ReactNode }) {
   return notReady(useSlice(of)) ?? children();
 }
 
+/** An email link doesn't tell us a name, so we ask once. */
+function YourName() {
+  const [name, setName] = useState("");
+  const [busy, submit] = useSubmit(() => actions.updateUser({ name: name.trim() }));
+  return (
+    <div className="wrap max-w-md py-16"><h1 className="text-4xl">What should we call you?</h1>
+      <form className="mt-8 space-y-5" onSubmit={submit}>
+        <Field label="Your name" hint="Shown next to your comments. You can change it later.">{(p) => <Input required maxLength={60} autoComplete="name" value={name} onChange={(e) => setName(e.target.value)} {...p} />}</Field>
+        <Button type="submit" className="w-full" disabled={busy || !name.trim()}>Continue</Button>
+      </form></div>
+  );
+}
+
 export function SignedIn({ load, children }: { load?: string; children: (viewer: User) => ReactNode }) {
   const s = useStore(), path = usePathname(), v = s.viewer;
   if (!s.ready) return <Waiting />;
   if (!v) return <div className="wrap py-16"><Empty title="Sign in to see this page" action={<ButtonLink href={`/signin?next=${encodeURIComponent(path)}`}>Sign in</ButtonLink>} /></div>;
+  if (!v.name) return <YourName />;
   return load ? <Load of={load}>{() => children(v)}</Load> : children(v);
 }
 

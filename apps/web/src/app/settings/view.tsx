@@ -6,8 +6,8 @@ import { SignedIn } from "@/components/guard";
 import { PaymentPicker } from "@/components/payment";
 import { Button, Dialog, Field, Input, Select, Tabs, Textarea, buttonClass, say, useSubmit } from "@/components/ui";
 import { auth, problem } from "@/lib/auth";
-import { actions, changedAccount } from "@/lib/store";
-import { Security } from "./security";
+import { Refused, actions, changedAccount } from "@/lib/store";
+import { Security, SignInAgain } from "./security";
 import type { NotificationKey, User } from "@app/shared/types";
 
 const tabs = [{ id: "profile", label: "Profile" }, { id: "security", label: "Sign-in and security" }, { id: "notifications", label: "Notifications" }, { id: "payment", label: "Payment" }, { id: "data", label: "Your data" }];
@@ -16,7 +16,7 @@ const topics: Record<NotificationKey, [string, string]> = {
   messages: ["Messages", "When someone writes to you"], billing: ["Renewal reminders and billing tips", "Receipts and legal notices are always emailed"],
 };
 
-export function SettingsView({ initial }: { initial?: string }) {
+export function SettingsView({ initial, failed }: { initial?: string; failed?: string }) {
   const [tab, setTab] = useState(tabs.some((t) => t.id === initial) ? initial! : "profile");
   return <SignedIn>{(v) => (
     <div className="wrap max-w-4xl py-10">
@@ -24,7 +24,7 @@ export function SettingsView({ initial }: { initial?: string }) {
       <Tabs label="Settings sections" items={tabs} value={tab} onChange={setTab} />
       <div className="max-w-2xl py-8" key={v.id}>
         {tab === "profile" && <Profile v={v} />}
-        {tab === "security" && <Security v={v} />}
+        {tab === "security" && <Security v={v} failed={failed} />}
         {tab === "notifications" && <Notify v={v} />}
         {tab === "payment" && <Payment v={v} />}
         {tab === "data" && <Data v={v} />}
@@ -76,9 +76,9 @@ function Payment({ v }: { v: User }) {
 
 function Data({ v }: { v: User }) {
   const router = useRouter();
-  const [open, setOpen] = useState(false), [password, setPassword] = useState(""), [error, setError] = useState<string | null>(null);
+  const [open, setOpen] = useState(false), [error, setError] = useState<string | null>(null), [again, setAgain] = useState(false);
   const [busy, submit] = useSubmit(async () => {
-    try { await actions.deleteAccount(password); } catch (err) { return setError(err instanceof Error ? err.message : "That didn't work. Try again."); }
+    try { await actions.deleteAccount(); } catch (err) { if (err instanceof Refused && err.again) return setAgain(true); return setError(err instanceof Error ? err.message : "That didn't work. Try again."); }
     router.push("/");
     await changedAccount();
     say("Account deleted");
@@ -88,11 +88,11 @@ function Data({ v }: { v: User }) {
       <section><h2 className="text-2xl">Download your data</h2><p className="mt-1 mb-4 text-soft">Your profile, comments, messages, memberships and bills in one file.</p><a className={buttonClass("line")} href="/api/export" download>Download my data</a></section>
       <section><h2 className="text-2xl">Delete your account</h2><p className="mt-1 mb-4 text-soft">Your memberships end, and your comments and messages are removed. We keep payment records for as long as tax law requires.{v.creatorId && " Your creator page and posts are deleted too."}</p><Button look="danger" onClick={() => setOpen(true)}>Delete account</Button></section>
       <Dialog open={open} onClose={() => setOpen(false)} title="Delete your account?">
-        <form className="space-y-4" onSubmit={submit}>
+        {again ? <SignInAgain tab="data" /> : <form className="space-y-4" onSubmit={submit}>
           <p>This can&apos;t be undone. Download your data first if you might want it.</p>
-          <Field label="Your password" error={error}>{(p) => <Input type="password" required autoComplete="current-password" value={password} onChange={(e) => { setPassword(e.target.value); setError(null); }} {...p} />}</Field>
-          <Button type="submit" look="danger" disabled={busy || !password}>Delete account</Button>
-        </form>
+          {error && <p role="alert" className="font-bold text-danger">{error}</p>}
+          <Button type="submit" look="danger" disabled={busy}>Delete account</Button>
+        </form>}
       </Dialog>
     </div>
   );

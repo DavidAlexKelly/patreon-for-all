@@ -28,7 +28,6 @@ export interface User {
   bio: string;
   role: Role;
   creatorId?: string;
-  twoFactor: boolean;
   billingDay: number;
   paymentMethod: PaymentMethod;
   notify: Record<NotificationKey, { email: boolean; site: boolean }>;

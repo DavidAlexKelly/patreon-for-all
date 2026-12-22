@@ -4,6 +4,8 @@ const web = 3100, api = 4100;
 const env = {
   DATABASE_URL: process.env.E2E_DATABASE_URL ?? "postgres://app:app@localhost:5432/app_e2e",
   WEB_URL: `http://localhost:${web}`, API_URL: `http://127.0.0.1:${api}`, STORAGE_DIR: ".storage-e2e",
+  // Made up. The Google test answers in Google's place.
+  GOOGLE_CLIENT_ID: "test-google-id", GOOGLE_CLIENT_SECRET: "test-google-secret",
 };
 /** Starts a real server on its own freshly made database. Build both apps first. */
 export default defineConfig({

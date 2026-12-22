@@ -1,4 +1,3 @@
-import { createHmac } from "node:crypto";
 import { type Browser, type Page, expect, test } from "@playwright/test";
 
 const as = async (page: Page, who: "Fan" | "Creator" | "Staff") => {
@@ -7,36 +6,29 @@ const as = async (page: Page, who: "Fan" | "Creator" | "Staff") => {
   await page.waitForURL({ Fan: /feed/, Creator: /studio/, Staff: /admin/ }[who]);
 };
 const main = (page: Page) => page.getByRole("main");
-const PASSWORD = "four random words here";
 const newEmail = () => `new-${Date.now()}-${Math.floor(Math.random() * 1e6)}@example.com`;
 
-/** Signs up the way a real person does, including the link in the email. */
+/** Asks for a link on the sign-in page and gives back the one that was emailed. */
+async function askForLink(page: Page, email: string) {
+  await page.getByLabel("Email").fill(email);
+  await page.getByRole("button", { name: "Email me a link" }).click();
+  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
+  const mails = (await (await page.request.get("/api/dev/emails")).json()) as { recipient: string; body: string }[];
+  return /http\S+/.exec(mails.find((m) => m.recipient === email)!.body)![0];
+}
+const pressSignIn = (page: Page) => main(page).getByRole("button", { name: "Sign in", exact: true }).click();
+/** Joins the way a real person does, including the link in the email. */
 async function signUp(page: Page, name: string, next = "/feed") {
   const email = newEmail();
   await page.goto(`/signup?next=${encodeURIComponent(next)}`);
-  await page.getByLabel("Your name").fill(name);
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(PASSWORD);
-  await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-  const mails = (await (await page.request.get("/api/dev/emails")).json()) as { recipient: string; body: string }[];
-  await page.goto(/http\S+/.exec(mails.find((m) => m.recipient === email)!.body)![0]);
+  await page.goto(await askForLink(page, email));
+  await pressSignIn(page);
   await page.waitForURL(`**${next}`);
+  await page.getByLabel("Your name").fill(name);
+  await page.getByRole("button", { name: "Continue" }).click();
+  await expect(page.getByLabel("Your name")).toHaveCount(0);
   return email;
 }
-function totp(secret: string) {
-  const bits = [...secret.replace(/=+$/, "")].map((c) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ234567".indexOf(c).toString(2).padStart(5, "0")).join("");
-  const key = Buffer.from(bits.match(/.{8}/g)!.map((b) => parseInt(b, 2))), counter = Buffer.alloc(8);
-  counter.writeBigUInt64BE(BigInt(Math.floor(Date.now() / 30_000)));
-  const h = createHmac("sha1", key).update(counter).digest(), at = h[19] & 15;
-  return String((h.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, "0");
-}
-const signIn = async (page: Page, email: string) => {
-  await page.goto("/signin");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill(PASSWORD);
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
-};
 const second = async (browser: Browser, page: Page) => (await browser.newContext({ baseURL: new URL(page.url()).origin, viewport: page.viewportSize() })).newPage();
 const pixel = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==", "base64");
 
@@ -62,69 +54,74 @@ test("someone signs up, joins a creator, opens a paid post, then takes a refund"
 test("signed-out visitors sign in and carry on where they were", async ({ page }) => {
   await page.goto("/c/slow-kiln/join?tier=slow-kiln-t1");
   await main(page).getByRole("link", { name: "Sign in" }).click();
-  await page.getByLabel("Email").fill("sam@example.com");
-  await page.getByLabel("Password").fill("the wrong password");
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("That email and password don't match")).toBeVisible();
-  await page.getByLabel("Password").fill("tuppence-dev");
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
+  const link = await askForLink(page, "sam@example.com");
+  await page.goto(link);
+  await pressSignIn(page);
   await expect(page.getByRole("heading", { name: "Join Slow Kiln" })).toBeVisible();
+  await page.context().clearCookies();
+  await page.goto(link);
+  await pressSignIn(page);
+  await expect(main(page).getByRole("alert")).toHaveText(/run out or been used/);
+  await page.getByRole("link", { name: "Get a new link" }).click();
+  await expect(page.getByLabel("Email")).toBeVisible();
 });
 
 test("a sign-in link can't send people to another site", async ({ page }) => {
   await page.goto("/signin?next=//evil.example");
-  await page.getByLabel("Email").fill("sam@example.com");
-  await page.getByLabel("Password").fill("tuppence-dev");
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
+  const link = new URL(await askForLink(page, "sam@example.com"));
+  link.searchParams.set("next", "//evil.example");
+  await page.goto(link.href);
+  await pressSignIn(page);
   await page.waitForURL("**/feed");
 });
 
-test("a forgotten password can be reset by email", async ({ page }) => {
-  const email = await signUp(page, "Forgetful");
-  await page.context().clearCookies();
-  await page.goto("/forgot");
-  await page.getByLabel("Email").fill(email);
-  await page.getByRole("button", { name: "Send reset link" }).click();
-  await expect(page.getByRole("heading", { name: "Check your email" })).toBeVisible();
-  const mails = (await (await page.request.get("/api/dev/emails")).json()) as { recipient: string; subject: string; body: string }[];
-  await page.goto(/http\S+/.exec(mails.find((m) => m.recipient === email && m.subject.includes("Reset"))!.body)![0]);
-  await page.getByLabel("New password").fill("a completely new one");
-  await page.getByRole("button", { name: "Save password" }).click();
-  await page.waitForURL("**/signin");
-  await page.getByLabel("Email").fill(email);
-  await page.getByLabel("Password").fill("a completely new one");
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/feed");
+test("cancelling at Google brings people back with a plain message", async ({ page }) => {
+  let asked: URL | undefined;
+  await page.route("https://accounts.google.com/**", (route) => {
+    asked = new URL(route.request().url());
+    const back = new URL(asked.searchParams.get("redirect_uri")!);
+    back.searchParams.set("error", "access_denied");
+    back.searchParams.set("state", asked.searchParams.get("state")!);
+    return route.fulfill({ contentType: "text/html", body: `<script>location.replace(${JSON.stringify(back.href)})</script>` });
+  });
+  await page.goto("/signin?next=/memberships");
+  await page.getByRole("button", { name: "Continue with Google" }).click();
+  await expect(main(page).getByRole("alert")).toHaveText("You cancelled, so nothing changed.");
+  expect(asked!.searchParams.get("redirect_uri")).toMatch(/\/api\/auth\/callback\/google$/);
+  expect(asked!.searchParams.get("scope")!.split(" ").sort()).toEqual(["email", "openid", "profile"]);
+  expect(new URL(page.url()).searchParams.get("next")).toBe("/memberships");
+  await expect(page.getByRole("button", { name: "Continue with Apple" })).toHaveCount(0);
 });
 
-test("two-step sign-in asks for a code, and passkeys work", async ({ page }) => {
+test("a passkey signs someone in, and an account can be deleted without a password", async ({ page }) => {
   const cdp = await page.context().newCDPSession(page);
   await cdp.send("WebAuthn.enable");
   await cdp.send("WebAuthn.addVirtualAuthenticator", { options: { protocol: "ctap2", transport: "internal", hasResidentKey: true, hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true } });
-  const email = await signUp(page, "Careful");
+  await signUp(page, "Careful");
   await page.goto("/settings?tab=security");
   await page.getByRole("button", { name: "Add a passkey" }).click();
   await expect(page.getByText("Passkey added")).toBeVisible();
-  await page.getByRole("button", { name: "Turn on" }).click();
-  const box = page.getByRole("dialog");
-  await box.getByLabel("Your password").fill(PASSWORD);
-  await box.getByRole("button", { name: "Continue" }).click();
-  const secret = (await box.locator("strong").innerText()).trim();
-  await box.getByLabel("Code from the app").fill(totp(secret));
-  await box.getByRole("button", { name: "Turn on" }).click();
-  await box.getByRole("button", { name: "I've saved them" }).click();
-  await page.context().clearCookies();
-  await signIn(page, email);
-  await page.getByLabel("Code from your authenticator app").fill("000000");
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
-  await expect(page.getByText("That code isn't right")).toBeVisible();
-  await page.getByLabel("Code from your authenticator app").fill(totp(secret));
-  await main(page).getByRole("button", { name: "Sign in", exact: true }).click();
-  await page.waitForURL("**/feed");
   await page.context().clearCookies();
   await page.goto("/signin");
   await page.getByRole("button", { name: "Sign in with a passkey" }).click();
   await page.waitForURL("**/feed");
+  const now = (await (await page.request.get("/api/auth/get-session")).json()) as { session: { method: string } };
+  expect(now.session.method).toBe("passkey");
+  await page.goto("/settings?tab=data");
+  await page.getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await expect(page.getByText("Account deleted")).toBeVisible();
+});
+
+test("an old sign-in is asked to sign in again before a risky change", async ({ page }) => {
+  await signUp(page, "Unlocked");
+  await page.route("**/api/a/deleteAccount", (r) => r.fulfill({ status: 403, json: { error: "To protect your account, sign in again before doing this.", again: true } }));
+  await page.goto("/settings?tab=data");
+  await page.getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Delete account" }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Sign in again" }).click();
+  await page.waitForURL(/signin\?next=.*settings/);
+  await expect(page.getByLabel("Email")).toBeVisible();
 });
 
 test("a new creator sets up a page, and a draft saves itself then publishes", async ({ page, browser }) => {
@@ -234,7 +231,7 @@ test("no page overflows sideways or logs an error", async ({ page }) => {
       expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth), path).toBeLessThanOrEqual(0);
     }
   };
-  await visit(["/", "/explore", "/fees", "/c/night-bus", "/p/p2", "/p/p6", "/signin", "/signup", "/forgot", "/reset", "/legal/terms"]);
+  await visit(["/", "/explore", "/fees", "/c/night-bus", "/p/p2", "/p/p6", "/signin", "/signup", "/signin/link", "/legal/terms"]);
   await as(page, "Fan");
   await page.goto("/memberships");
   const bill = await page.locator('a[href*="/bills/"]').first().getAttribute("href");

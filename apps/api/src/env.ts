@@ -18,10 +18,26 @@ const schema = z.object({
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().default("hello@localhost"),
   ALLOW_TEST_PAYMENTS: bool.default(false),
-  REQUIRE_STAFF_2FA: bool.optional(),
+  REQUIRE_STAFF_PASSKEY: bool.optional(),
+  GOOGLE_CLIENT_ID: z.string().optional(),
+  GOOGLE_CLIENT_SECRET: z.string().optional(),
+  APPLE_CLIENT_ID: z.string().optional(),
+  APPLE_TEAM_ID: z.string().optional(),
+  APPLE_KEY_ID: z.string().optional(),
+  /** The contents of the .p8 file. Line breaks can be written as \\n. */
+  APPLE_PRIVATE_KEY: z.string().optional(),
 });
 
-const e = schema.parse(process.env);
+// A blank line in .env means "not set".
+const e = schema.parse(Object.fromEntries(Object.entries(process.env).filter(([, v]) => v !== "")));
+/** Catches a half-finished set-up when the server starts, not when someone presses the button. */
+function whole(name: string, parts: (string | undefined)[]) {
+  const n = parts.filter(Boolean).length;
+  if (n && n < parts.length) throw new Error(`${name} sign-in is only partly set up. See .env.example.`);
+  return n > 0;
+}
+export const withGoogle = whole("Google", [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET]);
+export const withApple = whole("Apple", [e.APPLE_CLIENT_ID, e.APPLE_TEAM_ID, e.APPLE_KEY_ID, e.APPLE_PRIVATE_KEY]);
 export const production = e.NODE_ENV === "production";
 
 if (production) {
@@ -37,5 +53,5 @@ export const env = {
   ...e,
   WEB_ORIGIN: new URL(e.WEB_URL).origin,
   AUTH_SECRET: e.AUTH_SECRET ?? "development-only-secret-do-not-use-in-production",
-  REQUIRE_STAFF_2FA: e.REQUIRE_STAFF_2FA ?? production,
+  REQUIRE_STAFF_PASSKEY: e.REQUIRE_STAFF_PASSKEY ?? production,
 };

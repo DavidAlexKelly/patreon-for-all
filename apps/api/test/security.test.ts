@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { doc } from "@app/shared/doc";
 import { db, pool, sql } from "../src/db";
 import { runBilling } from "../src/billing";
-import { type Session, creator, draft, joining, origin, person, server, stranger, upload } from "./help";
+import { type Session, askForLink, cookiesOf, creator, draft, joining, origin, person, server, session, stranger, tokenFor, upload, useToken } from "./help";
 
 let maker: Awaited<ReturnType<typeof creator>>, rival: Awaited<ReturnType<typeof creator>>, fan: Session, postId: string;
 beforeAll(async () => {
@@ -165,8 +165,9 @@ describe("accounts", () => {
     await db.run(sql`update profiles set role = 'admin' where user_id = ${staff.id}`);
     expect((await staff.act("suspend", { userId: bad.id, on: true })).status).toBe(200);
     expect((await bad.act("readNotices")).status).toBe(401);
-    const r = await (await server()).inject({ method: "POST", url: "/api/auth/sign-in/email", headers: { origin, "content-type": "application/json" }, payload: { email: bad.email, password: "correct horse battery" } });
-    expect(r.statusCode).toBe(403);
+    await askForLink(bad.email);
+    const r = await useToken(await tokenFor(bad.email));
+    expect([r.statusCode, r.json().code]).toEqual([403, "SUSPENDED"]);
   });
   it("take a post down for good until staff agree", async () => {
     const staff = await person("Staff");
@@ -182,22 +183,26 @@ describe("accounts", () => {
     const p = await person("Leaver");
     await p.act("join", joining(maker));
     await p.act("comment", { postId, text: "MY-COMMENT" });
-    expect((await p.act("deleteAccount", { password: "wrong password" })).status).toBe(403);
-    expect((await p.act("deleteAccount", { password: "correct horse battery" })).status).toBe(200);
+    expect((await p.act("deleteAccount")).status).toBe(200);
     expect((await p.act("readNotices")).status).toBe(401);
     expect(await db.one(sql`select 1 from "user" where email = ${p.email}`)).toBeUndefined();
     expect((await maker.get(`/api/s/post/${postId}`)).raw).not.toContain("MY-COMMENT");
     expect((await db.one(sql`select count(*) as n from invoices where user_id = ${p.id}`))!.n).toBe(1);
   });
-  it("must confirm their email before signing in", async () => {
-    const app = await server(), headers = { origin, "content-type": "application/json" }, email = `new-${Date.now()}@example.com`;
-    await app.inject({ method: "POST", url: "/api/auth/sign-up/email", headers, payload: { name: "New", email, password: "correct horse battery" } });
-    const login = () => app.inject({ method: "POST", url: "/api/auth/sign-in/email", headers, payload: { email, password: "correct horse battery" } });
-    expect((await login()).statusCode).toBe(403);
-    const mail = (await db.one(sql`select body from emails where recipient = ${email} order by id desc limit 1`))!;
-    const link = new URL(/http\S+/.exec(mail.body)![0]);
-    await app.inject({ url: link.pathname + link.search });
-    expect((await login()).statusCode).toBe(200);
+  it("need a recent sign-in before they can be deleted", async () => {
+    const p = await person("Away");
+    await db.run(sql`update session set "createdAt" = now() - interval '1 hour' where "userId" = ${p.id}`);
+    const r = await p.act("deleteAccount");
+    expect([r.status, JSON.parse(r.raw).again]).toEqual([403, true]);
+    expect((await p.get("/api/me")).body.viewer).not.toBeNull();
+  });
+  it("ask for a name before anyone can speak", async () => {
+    const email = `nameless-${Date.now()}@example.com`;
+    await askForLink(email);
+    const p = session(cookiesOf(await useToken(await tokenFor(email))));
+    expect((await p.act("follow", { creatorId: maker.creatorId, on: true })).status).toBe(400);
+    await p.act("updateUser", { name: "Now Named" });
+    expect((await p.act("follow", { creatorId: maker.creatorId, on: true })).status).toBe(200);
   });
 });
 

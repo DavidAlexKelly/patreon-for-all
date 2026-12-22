@@ -1,7 +1,6 @@
 import { readFile, writeFile } from "node:fs/promises";
 import { doc, excerptOf } from "@app/shared/doc";
 import type { Access, DocNode, Interval, Motif, Post, PostKind } from "@app/shared/types";
-import { auth } from "./auth";
 import { join, runBilling, runPayouts } from "./billing";
 import { db, json, newId, sql } from "./db";
 import { production } from "./env";
@@ -12,8 +11,6 @@ import { localPart, storage } from "./storage";
  * Payments aren't typed in: fans join on past dates and the real billing code
  * runs once for each day since, so bills, earnings and payouts all agree.
  */
-export const DEV_PASSWORD = "tuppence-dev";
-
 const people: [string, string, string, string, string, Motif, string, string][] = [
   ["night-bus", "noor", "Noor Haddad", "Night Bus Comics", "A comic about the last bus home, every Thursday", "bus", "Comics",
     "Night Bus follows six strangers who keep catching the same N29. I draw it at my kitchen table and post a new page every Thursday.\n\nMembers read ahead, see the rough pages and get the files to print their own zine."],
@@ -94,9 +91,10 @@ const firsts = ["Asha", "Ben", "Carys", "Dev", "Ellen", "Femi", "Grace", "Hamza"
 const lasts = ["Bell", "Cole", "Dunn", "Evans", "Flood", "Gray", "Hale", "Iqbal", "Jones", "Kaur", "Lowe"];
 
 async function account(name: string, email: string) {
-  const { user } = await auth.api.signUpEmail({ body: { name, email, password: DEV_PASSWORD } });
-  await db.run(sql`update "user" set "emailVerified" = true where id = ${user.id}`);
-  return user.id;
+  const id = newId();
+  await db.run(sql`insert into "user" (id, name, email, "emailVerified") values (${id}, ${name}, ${email}, true)`);
+  await db.run(sql`insert into profiles (user_id) values (${id})`);
+  return id;
 }
 async function store(creatorId: string, name: string, data: Buffer, type: string | null) {
   const id = newId(), key = `${creatorId}/${id}`, uploadId = await storage.start(key);

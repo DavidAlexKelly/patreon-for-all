@@ -1,19 +1,15 @@
-import { APIError } from "better-auth/api";
-import { fromNodeHeaders } from "better-auth/node";
-import type { IncomingHttpHeaders } from "node:http";
 import { z } from "zod";
 import { limits, pricing } from "@app/shared/config";
 import { excerptOf } from "@app/shared/doc";
 import { safeUrl, slugify } from "@app/shared/format";
 import type { DocNode, Slice } from "@app/shared/types";
-import { auth } from "./auth";
 import * as billing from "./billing";
 import { type Db, db, isConflict, json, newId, sql, tx } from "./db";
 import { Problem, missing } from "./problem";
 import * as read from "./read";
 import { kindOfType } from "./storage";
 import { announce, ping, tell } from "./tell";
-import { type Viewer, needCreator, needStaff } from "./viewer";
+import { type Viewer, needCreator, needRecent, needStaff } from "./viewer";
 
 const id = z.string().min(1).max(64);
 const text = (max: number) => z.string().trim().min(1).max(max);
@@ -77,8 +73,8 @@ async function inThread(v: Viewer, threadId: string) {
   return t;
 }
 
-type Handler = (v: Viewer, input: never, headers: IncomingHttpHeaders) => Promise<Slice | void>;
-const on = <S extends z.ZodType>(schema: S, run: (v: Viewer, input: z.infer<S>, headers: IncomingHttpHeaders) => Promise<Slice | void>) => ({ schema, run: run as Handler });
+type Handler = (v: Viewer, input: never) => Promise<Slice | void>;
+const on = <S extends z.ZodType>(schema: S, run: (v: Viewer, input: z.infer<S>) => Promise<Slice | void>) => ({ schema, run: run as Handler });
 const none = z.object({});
 
 export const actions = {
@@ -89,9 +85,8 @@ export const actions = {
     if (i.notify) await db.run(sql`update profiles set notify = notify || ${json(i.notify)}::jsonb where user_id = ${v.id}`);
     if (i.billingDay) await billing.setBillingDay(v.id, i.billingDay);
   }),
-  deleteAccount: on(z.object({ password: z.string().max(200) }), async (v, i, headers) => {
-    const ok = await auth.api.verifyPassword({ body: { password: i.password }, headers: fromNodeHeaders(headers) }).then((r) => r.status, (err) => { if (err instanceof APIError) return false; throw err; });
-    if (!ok) throw new Problem(403, "That password isn't right.");
+  deleteAccount: on(none, async (v) => {
+    needRecent(v);
     await tx(async (q) => {
       if (v.creatorId) {
         const paying = (await q.one(sql`select count(*) as n from memberships where creator_id = ${v.creatorId} and status in ('active', 'past_due', 'ending', 'paused') and paid_until > now()`))!.n;
@@ -105,7 +100,7 @@ export const actions = {
       await q.run(sql`delete from messages where from_id = ${v.id}`);
       await q.run(sql`delete from emails where recipient = ${v.email}`);
       for (const t of ["follows", "likes", "notices", "blocks", "thread_reads"]) await q.run({ strings: [`delete from ${t} where user_id = `, ""], values: [v.id] } as never);
-      for (const t of ["session", "account", "passkey", "twoFactor"]) await q.run({ strings: [`delete from "${t}" where "userId" = `, ""], values: [v.id] } as never);
+      for (const t of ["session", "account", "passkey"]) await q.run({ strings: [`delete from "${t}" where "userId" = `, ""], values: [v.id] } as never);
       await q.run(sql`update profiles set deleted_at = now(), bio = '', role = 'fan', next_bill_on = null where user_id = ${v.id}`);
       await q.run(sql`update "user" set name = 'Deleted account', email = ${`deleted-${v.id}@deleted.invalid`}, "emailVerified" = false, image = null where id = ${v.id}`);
     });

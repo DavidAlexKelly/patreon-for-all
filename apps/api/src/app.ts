@@ -11,7 +11,7 @@ import { z } from "zod";
 import { limits } from "@app/shared/config";
 import type { Slice } from "@app/shared/types";
 import { type ActionName, actions } from "./actions";
-import { auth } from "./auth";
+import { auth, providers } from "./auth";
 import { db, sql } from "./db";
 import { env, production } from "./env";
 import { subscribe } from "./live";
@@ -41,7 +41,7 @@ export async function buildApp() {
   }
 
   app.setErrorHandler((err: Error & { statusCode?: number }, req, reply) => {
-    if (err instanceof Problem) return reply.code(err.status).send({ error: err.message });
+    if (err instanceof Problem) return reply.code(err.status).send({ error: err.message, ...(err.again ? { again: true } : {}) });
     if (err instanceof z.ZodError) return reply.code(400).send({ error: err.issues[0]?.message ?? "Check what you entered." });
     if (err.statusCode === 429) return reply.code(429).send({ error: "You're going a bit fast. Wait a minute, then try again." });
     if (err.statusCode && err.statusCode < 500) return reply.code(err.statusCode).send({ error: "That request couldn't be read." });
@@ -91,7 +91,7 @@ export async function buildApp() {
   });
 
   app.get("/api/health", async () => { await db.one(sql`select 1`); return { ok: true }; });
-  app.get("/api/me", async (req) => ({ ...(await read.me(await viewerFrom(req.headers))), dev: !production }));
+  app.get("/api/me", async (req) => ({ ...(await read.me(await viewerFrom(req.headers))), dev: !production, providers }));
   app.get("/api/s/explore", async (req) => read.explore(await viewerFrom(req.headers)));
   app.get("/api/s/creator/:id", async (req) => read.creatorPage(await viewerFrom(req.headers), params(idParam, req.params).id, params(paged, req.query).before));
   app.get("/api/s/collection/:id", async (req) => read.collectionPage(await viewerFrom(req.headers), params(idParam, req.params).id, params(paged, req.query).before));
@@ -113,7 +113,8 @@ export async function buildApp() {
     const { name } = params(z.object({ name: z.string() }), req.params);
     if (!Object.hasOwn(actions, name)) throw new Problem(404, "There's nothing here.");
     const v = await asViewer(req), a = actions[name as ActionName];
-    return (await a.run(v, a.schema.parse(req.body ?? {}) as never, req.headers)) ?? {};
+    if (!v.name && name !== "updateUser" && name !== "deleteAccount") throw new Problem(400, "Add your name first, so people know who you are.");
+    return (await a.run(v, a.schema.parse(req.body ?? {}) as never)) ?? {};
   });
 
   const part = z.object({ number: z.number().int().min(1).max(10_000), etag: z.string().max(200) });

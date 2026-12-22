@@ -6,7 +6,7 @@ import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import { site } from "@app/shared/config";
 import { auth } from "@/lib/auth";
-import { changedAccount, loadMe, useLive, useReady, useStore, useViewer } from "@/lib/store";
+import { call, changedAccount, loadMe, useLive, useReady, useStore, useViewer } from "@/lib/store";
 import { Button, ButtonLink, cx, say } from "./ui";
 import { Face } from "./print";
 
@@ -104,11 +104,15 @@ export function Footer() {
   const router = useRouter();
   const s = useStore();
   const as = async (id: string, to: string) => {
-    await auth.signOut();
-    const { error } = await auth.signIn.email({ email: `${id}@example.com`, password: "tuppence-dev" });
-    if (error) say("Add the sample data first, with npm run seed");
+    // Uses a real sign-in link, read from the development mailbox, so there's no secret way in to forget about.
+    try { await call("GET", "s/creator/slow-kiln"); } catch { return say("Add the sample data first, with npm run seed"); }
+    const email = `${id}@example.com`;
+    await auth.signIn.magicLink({ email });
+    const mail = (await call<{ recipient: string; body: string }[]>("GET", "dev/emails")).find((m) => m.recipient === email);
+    const token = new URL(/http\S+/.exec(mail?.body ?? "")?.[0] ?? location.href).searchParams.get("token") ?? "";
+    const { data } = await auth.magicLink.verify({ query: { token } });
     await changedAccount();
-    if (!error) router.push(to);
+    if (data?.user) router.push(to); else say("That didn't work. Try again.");
   };
   const people = [["sam", "Fan", "/feed"], ["noor", "Creator", "/studio"], ["alex", "Staff", "/admin"]] as const;
   return (

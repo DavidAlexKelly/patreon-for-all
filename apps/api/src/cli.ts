@@ -1,13 +1,13 @@
 import { db, migrate, pool, sql } from "./db";
 import { env } from "./env";
-import { DEV_PASSWORD, seed } from "./seed";
+import { seed } from "./seed";
 
 const [command, arg] = process.argv.slice(2);
 try {
   if (command === "migrate") await migrate();
   else if (command === "seed") {
     await migrate();
-    console.log((await seed()) ? `Added sample data. Sign in as sam@, noor@ or alex@example.com with "${DEV_PASSWORD}".` : "This database already has accounts, so nothing was added.");
+    console.log((await seed()) ? `Added sample data. Use the yellow bar on the site to view it as a fan, a creator or staff.` : "This database already has accounts, so nothing was added.");
   } else if (command === "fresh") {
     // For the browser tests. The name check stops this from wiping anything that matters.
     if (!/_(test|e2e)$/.test(new URL(env.DATABASE_URL).pathname)) throw new Error("Only a database whose name ends in _test or _e2e can be wiped.");

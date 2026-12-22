@@ -3,7 +3,6 @@ import type { FastifyInstance } from "fastify";
 import { doc } from "@app/shared/doc";
 import type { Slice } from "@app/shared/types";
 import { buildApp } from "../src/app";
-import { auth } from "../src/auth";
 import { db, sql } from "../src/db";
 
 export const origin = "http://localhost:3000";
@@ -22,12 +21,18 @@ export function session(cookie: string, id = "", email = "", creatorId = ""): Se
 }
 export const stranger = session("");
 
+const headers = { origin, "content-type": "application/json" };
+export const askForLink = async (email: string, name?: string) => (await server()).inject({ method: "POST", url: "/api/auth/sign-in/magic-link", headers, payload: { email, name, callbackURL: "/feed" } });
+export const tokenFor = async (email: string) => new URL(/http\S+/.exec((await db.one(sql`select body from emails where recipient = ${email} and subject = 'Your sign-in link' order by id desc limit 1`))!.body)![0]).searchParams.get("token")!;
+export const useToken = async (token: string) => (await server()).inject({ url: `/api/auth/magic-link/verify?token=${token}`, headers: { origin } });
+export const cookiesOf = (r: { headers: Record<string, unknown> }) => [r.headers["set-cookie"] ?? []].flat().map((c) => String(c).split(";")[0]).join("; ");
+
+/** Signs up the way people do: ask for a link, then use it. */
 export async function person(name = "Person"): Promise<Session> {
   const email = `${name.toLowerCase().replace(/\W/g, "")}${++n}-${randomUUID().slice(0, 6)}@example.com`;
-  const { user } = await auth.api.signUpEmail({ body: { name, email, password: "correct horse battery" } });
-  await db.run(sql`update "user" set "emailVerified" = true where id = ${user.id}`);
-  const r = await auth.api.signInEmail({ body: { email, password: "correct horse battery" }, asResponse: true });
-  return session(r.headers.getSetCookie().map((c) => c.split(";")[0]).join("; "), user.id, email);
+  await askForLink(email, name);
+  const r = await useToken(await tokenFor(email));
+  return session(cookiesOf(r), r.json().user.id, email);
 }
 /** A creator with two tiers, £5 and £10, ready to be paid. */
 export async function creator(name = "Maker") {

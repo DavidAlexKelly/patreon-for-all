@@ -20,6 +20,23 @@ Open http://localhost:3000. The yellow bar at the bottom lets you view the sampl
 
 To make your own account staff, run `npm run make-admin -- you@example.com`.
 
+## Signing in
+
+There are no passwords, so there are none to leak. People sign in with a link by email, with a passkey, or with Google or Apple once you've set those up. The same steps make an account the first time.
+
+**To turn on Google** (free):
+
+1. In the [Google Cloud console](https://console.cloud.google.com/), make a project and fill in the consent screen. Ask only for name and email.
+2. Create an OAuth client ID of type "Web application".
+3. Add the redirect address `http://localhost:3000/api/auth/callback/google`. For the live site, add the same path on your own domain.
+4. Put the ID and secret in `.env` as `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`, then restart. Never commit them.
+
+**To turn on Apple**, you need Apple's paid developer programme and a live `https` address. Register `https://your-domain/api/auth/callback/apple` as the return address and fill in the four `APPLE_` settings. Restart the server at least every six months, because it signs a fresh key for Apple each time it starts. This hasn't been tried with Apple itself yet.
+
+Both companies have rules for how their buttons look. Ours are plain text, so add their official logos before launch.
+
+What we keep: name, email, which Google or Apple account is connected, the public half of each passkey, and where someone is signed in. Google's and Apple's access keys are thrown away. Deleting an account or changing how you sign in needs a sign-in from the last 15 minutes. On the live site, the staff area only opens after a passkey sign-in.
+
 ## How it fits together
 
 | Folder | What it is |
@@ -33,6 +50,7 @@ Inside `apps/api`:
 | Path | Holds |
 | --- | --- |
 | `migrations/` | The database. New files run once, in order, when the server starts |
+| `src/auth.ts` | Signing in |
 | `src/billing.ts` | Joining, renewals, retries, refunds, payouts and the ledger |
 | `src/read.ts` | What each page is allowed to see. Locked posts lose their content here |
 | `src/actions.ts` | Every change someone can make, with its checks |
@@ -60,6 +78,7 @@ The tests wipe their own databases, `app_test` and `app_e2e`. They never touch `
 
 ## Before real people use it
 
+- **Set up email and Google sign-in.** Sign-in links need a reliable email service, because people can't get in without them.
 - **Connect Stripe.** Write a second version of the `Payments` interface, add Stripe's payment form in `components/payment.tsx`, handle its webhooks and disputes, and use Stripe Connect for creator identity checks and payouts. "Set up payouts" only marks the step as done today.
 - **Scan uploads** for malware and known illegal images. Nothing does this yet.
 - **Get legal and tax advice.** The terms, privacy and content rules pages are outlines. The 5% rate, VAT treatment, refund rules and reminder timings need checking.
