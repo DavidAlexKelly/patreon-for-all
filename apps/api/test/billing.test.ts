@@ -1,7 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { afterAll, afterEach, describe, expect, it } from "vitest";
 import { withVat } from "@app/shared/billing";
-import { db, pool, sql } from "../src/db";
-import { changePlan, join, refund, remind, runBilling, runPayouts, setMembership } from "../src/billing";
+import { db, pool, sql, tx } from "../src/db";
+import { changePlan, earningsOf, join, refund, remind, runBilling, runPayouts, setMembership } from "../src/billing";
 import { testPayments } from "../src/payments";
 import { creator, joining, person, server } from "./help";
 
@@ -159,14 +160,46 @@ describe("money out", () => {
   });
   it("pays each creator once a month, for finished months only", async () => {
     const c = await creator(), p = await person();
-    await join(p.id, joining(c), at("2039-01-20"));
+    for (const x of [p, await person(), await person()]) await join(x.id, joining(c), at("2039-01-20"));
     await runPayouts(at("2039-01-25"));
     await runPayouts(at("2039-02-04"));
     const mine = () => db.all(sql`select * from payouts where creator_id = ${c.creatorId}`);
     expect(await mine()).toHaveLength(0);
     await Promise.all([runPayouts(at("2039-02-05")), runPayouts(at("2039-02-05"))]);
     await runPayouts(at("2039-02-06"));
-    expect((await mine()).map((x) => x.pence)).toEqual([446]);
+    expect((await mine()).map((x) => x.pence)).toEqual([446 * 3]);
+    await booksBalance();
+  });
+  it("waits until a creator is owed £10, then pays every waiting month together", async () => {
+    const c = await creator(), mine = () => db.all(sql`select to_char(month, 'YYYY-MM') as month, pence from payouts where creator_id = ${c.creatorId} order by month`);
+    for (const month of ["2040-01", "2040-02", "2040-03"]) await join((await person()).id, joining(c), at(`${month}-20`));
+    for (const month of ["2040-02", "2040-03"]) await runPayouts(at(`${month}-05`));
+    expect(await mine()).toEqual([]);
+    expect((await earningsOf(c.creatorId)).map((m) => m.payoutDate)).toEqual([null, null, null]);
+    await runPayouts(at("2040-04-05"));
+    expect(await mine()).toEqual([{ month: "2040-03", pence: 446 * 3 }]);
+    expect((await earningsOf(c.creatorId)).map((m) => m.payoutDate?.slice(0, 10))).toEqual(["2040-04-05", "2040-04-05", "2040-04-05"]);
+    await booksBalance();
+  });
+  it("pays exactly £10, but not a penny less", async () => {
+    for (const [pence, sent] of [[999, 0], [1000, 1]] as const) {
+      const c = await creator(), txn = randomUUID();
+      await tx(async (q) => {
+        await q.run(sql`insert into ledger_entries (txn, kind, account, creator_id, pence, at) values (${txn}, 'payout', 'creator', ${c.creatorId}, ${-pence}, ${at("2041-01-10")}), (${txn}, 'payout', 'cash', null, ${pence}, ${at("2041-01-10")})`);
+      });
+      await runPayouts(at("2041-02-05"));
+      expect(await db.all(sql`select 1 from payouts where creator_id = ${c.creatorId}`)).toHaveLength(sent);
+    }
+  });
+  it("sends a creator who leaves whatever they're owed, however small", async () => {
+    const c = await creator(), p = await person();
+    await join(p.id, joining(c), at("2042-01-20"));
+    await runPayouts(at("2042-02-05"));
+    await db.run(sql`update memberships set status = 'ended', paid_until = now() where creator_id = ${c.creatorId}`);
+    expect((await c.act("deleteAccount")).status).toBe(200);
+    await runPayouts(at("2042-02-06"));
+    await runPayouts(at("2042-03-05"));
+    expect((await db.all(sql`select pence from payouts where creator_id = ${c.creatorId}`)).map((x) => x.pence)).toEqual([446]);
     await booksBalance();
   });
 });

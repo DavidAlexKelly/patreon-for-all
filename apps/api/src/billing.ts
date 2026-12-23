@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { coolingOffDays, payoutDay, retryDays } from "@app/shared/config";
+import { coolingOffDays, minPayoutPence, payoutDay, retryDays } from "@app/shared/config";
 import { addMonths, billOn, intervalsFor, monthsIn, nextBillDate, priceFor, splitBill, vatOn } from "@app/shared/billing";
 import { fullDate, intervalName, moneyExact } from "@app/shared/format";
 import type { Interval, PaymentMethod } from "@app/shared/types";
@@ -292,10 +292,11 @@ export async function runBilling(now = new Date()) {
 export async function runPayouts(now = new Date()) {
   if (now.getUTCDate() < payoutDay) return 0;
   const start = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)), month = day(addMonths(start, -1));
+  // Small amounts wait for a later month, unless the creator has left. Then they get whatever is owed.
   // One still being sent holds up the next, so the same money is never counted twice.
   await db.run(sql`insert into payouts (creator_id, month, pence, status) select e.creator_id, ${month}, -sum(e.pence), 'sending' from ledger_entries e join creators c on c.id = e.creator_id join profiles p on p.user_id = c.user_id
     where e.account = 'creator' and e.at < ${start} and c.payouts_ready and p.suspended_at is null and (${payments.mode} = 'test' or c.stripe_account is not null)
-      and not exists (select 1 from payouts x where x.creator_id = e.creator_id and (x.month = ${month} or x.status = 'sending')) group by e.creator_id having -sum(e.pence) > 0 on conflict do nothing`);
+      and not exists (select 1 from payouts x where x.creator_id = e.creator_id and (x.month = ${month} or x.status = 'sending')) group by e.creator_id, c.closed_at having -sum(e.pence) >= case when c.closed_at is null then ${minPayoutPence}::int else 1 end on conflict do nothing`);
   let sent = 0;
   for (const p of await db.all(sql`select x.*, to_char(x.month, 'YYYY-MM') as label, c.name from payouts x join creators c on c.id = x.creator_id where x.status = 'sending'`)) {
     let reference: string;
@@ -427,7 +428,7 @@ export async function earningsOf(creatorId: string) {
     select to_char(e.at at time zone 'UTC', 'YYYY-MM-01') as id,
       -coalesce(sum(pence) filter (where kind = 'charge'), 0) as gross, coalesce(sum(pence) filter (where kind in ('refund', 'dispute')), 0) as refunds,
       -coalesce(sum(pence) filter (where account = 'creator'), 0) as creator, -coalesce(sum(pence) filter (where account = 'processing'), 0) as processing, -coalesce(sum(pence) filter (where account = 'platform'), 0) as platform,
-      (select paid_at from payouts p where p.creator_id = ${creatorId} and p.month = date_trunc('month', min(e.at) at time zone 'UTC')::date) as payout
+      (select min(paid_at) from payouts p where p.creator_id = ${creatorId} and p.month >= date_trunc('month', min(e.at) at time zone 'UTC')::date) as payout -- a payout covers every month before it
     from ledger_entries e where creator_id = ${creatorId} and kind in ('charge', 'refund', 'dispute') group by 1 order by 1 desc`);
   return rows.map((r) => ({ id: r.id as string, grossPence: r.gross as number, refundsPence: r.refunds as number, payoutDate: r.payout ? (r.payout as Date).toISOString() : null, split: { creator: r.creator as number, processing: r.processing as number, platform: r.platform as number } }));
 }

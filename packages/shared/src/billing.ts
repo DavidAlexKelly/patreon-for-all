@@ -116,3 +116,6 @@ export function billOn(date: Date, memberships: Membership[], billingDay: number
 }
 
 export const upcomingBill = (memberships: Membership[], billingDay: number, now: Date) => billOn(nextBillDate(now, billingDay), memberships, billingDay);
+
+/** What a creator has earned that hasn't been paid out yet. */
+export const waitingPence = (months: { payoutDate: string | null; split: Split }[]) => months.filter((m) => !m.payoutDate).reduce((t, m) => t + m.split.creator, 0);

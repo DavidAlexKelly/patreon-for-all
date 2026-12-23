@@ -298,8 +298,8 @@ describe("paying creators", () => {
     expect((await fan.act("payoutPage")).status).toBe(403);
   });
   it("sends each month once, even when the reply is lost", async () => {
-    const c = await creator(), p = await person();
-    await join(p, c, "ok");
+    const c = await creator();
+    for (let i = 0; i < 3; i++) await join(await person(), c, "ok");
     const owed = await share(c.creatorId), before = fake.of("transfer").size;
     fake.control.loseNext = 1000;
     expect((await month(c, "2060-02-05"))[0].status).toBe("sending");
@@ -312,9 +312,9 @@ describe("paying creators", () => {
     await balanced();
   });
   it("keeps the money owed when Stripe refuses, tells staff once, and sends it later", async () => {
-    const c = await creator(), p = await person(), staff = await person("Boss");
+    const c = await creator(), staff = await person("Boss");
     await db.run(sql`update profiles set role = 'admin' where user_id = ${staff.id}`);
-    await join(p, c, "ok");
+    for (let i = 0; i < 3; i++) await join(await person(), c, "ok");
     const name = (await db.one(sql`select name from creators where id = ${c.creatorId}`))!.name;
     const owed = await share(c.creatorId), had = fake.control.balance;
     fake.control.balance = 0;

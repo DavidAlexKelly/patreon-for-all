@@ -55,7 +55,7 @@ Sample creators have no Stripe account, so you can join them but they're never p
 **For the live site:**
 
 - Send events to `https://your-domain/api/webhooks/stripe`: `payment_intent.*`, `setup_intent.succeeded`, `charge.refunded`, `charge.dispute.*`, `refund.failed`, `payment_method.automatically_updated` and `payment_method.detached`. Add a second destination for connected accounts with `v2.core.account[configuration.recipient].capability_status_updated`.
-- Set your own Stripe payouts to manual. Creators are paid on the 5th from the Stripe balance, and automatic payouts would empty it first.
+- Set your own Stripe payouts to manual. Creators are paid on the 5th, once they're owed £10 or more, from the Stripe balance, and automatic payouts would empty it first.
 - Register your domain for Apple Pay and Google Pay in Stripe's payment method settings.
 
 **What it doesn't do yet:** Direct Debit is hidden with Stripe on, because Stripe doesn't yet offer it generally for automatic renewals or for payments split between creators. Creators need a UK bank account. Prices are in pounds.
