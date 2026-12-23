@@ -3,6 +3,8 @@ import { doc, excerptOf } from "@app/shared/doc";
 import type { Access, DocNode, Interval, Motif, Post, PostKind } from "@app/shared/types";
 import { join, runBilling, runPayouts } from "./billing";
 import { db, json, newId, sql } from "./db";
+import * as orders from "./orders";
+import { loadViewer } from "./viewer";
 import { production } from "./env";
 import { localPart, storage } from "./storage";
 
@@ -159,6 +161,20 @@ export async function seed(now = new Date()) {
     await runBilling(day);
     await runPayouts(day);
   }
+  // Commissions, through the real steps on past dates.
+  await db.run(sql`update creators set commissions_open = true where id = 'night-bus'`);
+  for (const [i, [title, description, pence, days]] of ([["You, on the night bus", "A full-colour portrait of you or someone you love in one of my window seats. Send two or three photos.\n\nI don't draw celebrities or other people's characters.", 6000, 21], ["A one-page comic", "Tell me something that happened to you and I'll make it a page.", 18_000, 40]] as const).entries())
+    await db.run(sql`insert into offers (id, creator_id, title, description, price_pence, days, changes, created_at) values (${`nb-o${i + 1}`}, 'night-bus', ${title}, ${description}, ${pence}, ${days}, 2, ${ago(90 - i)})`);
+  const [sam, noor, priya] = await Promise.all([ids.sam, ids.noor, ids.priya].map(async (id) => (await loadViewer(id, { createdAt: now }))!));
+  const job = await orders.request(sam, { offerId: "nb-o1", brief: "It's for my partner, who gets the last bus home from the hospital four nights a week. Could she have her blue scarf?", files: [] }, ago(20));
+  await orders.quote(noor, { id: job, pricePence: 6000, days: 21, changes: 2, note: "I'd love to. She can have the good seat." }, ago(19));
+  await orders.pay(ids.sam, { id: job, pricePence: 6000, method: "card", key: crypto.randomUUID() }, ago(18));
+  const picture = await store("night-bus", "last-bus-home.pdf", Buffer.from("This stands in for the finished portrait.\n"), null);
+  await db.run(sql`update files set creator_id = null, user_id = ${ids.noor} where id = ${picture}`);
+  await orders.deliver(noor, { id: job, text: "Here she is. I gave her a flask as well.", files: [picture] }, ago(1));
+  const wish = await orders.request(priya, { offerId: "nb-o2", brief: "My gran once stopped a bus by singing at it. I'll send the whole story if you're interested.", files: [] }, ago(2));
+  for (const [kind, at] of [["brief", 20], ["quote", 19], ["note", 18], ["delivery", 1]] as const) await db.run(sql`update order_events set created_at = ${ago(at)} where order_id = ${job} and kind = ${kind}`);
+  await db.run(sql`update order_events set created_at = ${ago(2)} where order_id = ${wish}`);
   await db.run(sql`delete from notices`);
   await db.run(sql`delete from emails`);
   await db.run(sql`update follows f set created_at = m.started_at from memberships m where m.user_id = f.user_id and m.creator_id = f.creator_id`);

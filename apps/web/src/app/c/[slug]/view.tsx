@@ -8,7 +8,8 @@ import { PostCard, ReportButton } from "@/components/post";
 import { Print } from "@/components/print";
 import { BusyButton, ButtonLink, Empty, Tabs, say } from "@/components/ui";
 import { withVat } from "@app/shared/billing";
-import { money, safeUrl } from "@app/shared/format";
+import { hasPaidAccess } from "@app/shared/access";
+import { money, plural, safeUrl } from "@app/shared/format";
 import { actions, joined, useSlice, useStore, useViewer } from "@/lib/store";
 
 export function CreatorView({ slug }: { slug: string }) {
@@ -30,6 +31,9 @@ export function CreatorView({ slug }: { slug: string }) {
   const from = tab === "collections" ? inCol : page;
   const shown = from.ids.flatMap((id) => s.posts.find((p) => p.id === id) ?? []);
   const canMessage = viewer && !own && (c.messagesFrom === "anyone" || (c.messagesFrom === "members" && (mine || follows)));
+
+  const offers = s.offers.filter((f) => f.creatorId === c.id && !f.closed), takes = offers.length > 0 && (c.commissions === "open" || c.commissions === "full");
+  const shutOut = c.commissionsFrom === "members" && !(mine && hasPaidAccess(mine, new Date()));
 
   const tierList = tiers.length > 0 && (
     <section aria-labelledby="tiers">
@@ -68,9 +72,22 @@ export function CreatorView({ slug }: { slug: string }) {
           </div>
           <div className="mt-8 lg:hidden">{tierList}</div>
           <div className="mt-8">
-            <Tabs label="Sections" value={tab} onChange={setTab} items={[{ id: "posts", label: "Posts" }, ...(cols.length ? [{ id: "collections", label: "Collections" }] : []), { id: "about", label: "About" }]} />
+            <Tabs label="Sections" value={tab} onChange={setTab} items={[{ id: "posts", label: "Posts" }, ...(cols.length ? [{ id: "collections", label: "Collections" }] : []), ...(takes ? [{ id: "commissions", label: "Commissions" }] : []), { id: "about", label: "About" }]} />
           </div>
-          {tab === "about" ? (
+          {tab === "commissions" ? (
+            <section aria-label="Commissions" className="py-8">
+              <p className="max-w-2xl text-lg">{c.person} makes one-off pieces to order. {c.commissions === "full" ? <strong>They&apos;re fully booked at the moment.</strong> : c.commissionsFrom === "members" ? "Paying members can ask for one." : "Ask for one, and they'll send you a price."}</p>
+              <ul className="mt-6 divide-y-2 divide-line border-y-2 border-line">{offers.map((f) => (
+                <li key={f.id} className="grid items-center gap-x-8 gap-y-4 py-6 sm:grid-cols-[1fr_auto]">
+                  <div><h2 className="text-2xl">{f.title}</h2>{f.description && <p className="mt-1 whitespace-pre-wrap">{f.description}</p>}<p className="mt-2 text-soft">Usually ready in {plural(f.days, "day")}. {f.changes ? `${plural(f.changes, "round of changes", "rounds of changes")} included.` : "Changes aren't included."}</p></div>
+                  <div className="sm:text-right"><p className="mb-3">From <strong className="font-display text-xl">{money(withVat(f.pricePence))}</strong></p>
+                    {!own && c.commissions === "open" && (shutOut ? <ButtonLink look="line" href={`/c/${c.slug}/join`}>Join to ask</ButtonLink> : <ButtonLink href={`/c/${c.slug}/commission?offer=${f.id}`}>Ask for this</ButtonLink>)}</div>
+                </li>
+              ))}</ul>
+              <p className="mt-3 text-sm text-soft">Prices include VAT. We hold your money until you approve the work.</p>
+              {own && <div className="mt-4"><ButtonLink look="line" href="/studio/commissions">Edit commissions</ButtonLink></div>}
+            </section>
+          ) : tab === "about" ? (
             <div className="max-w-2xl py-8 text-lg">
               {c.about ? c.about.split("\n\n").map((p) => <p key={p} className="mb-4">{p}</p>) : <p className="text-soft">{c.person} hasn&apos;t written anything here yet.</p>}
               <ul className="mt-6 space-y-2">{c.links.map((l) => { const h = safeUrl(l.url); return h && <li key={l.url}><a href={h} rel="noopener noreferrer nofollow" target="_blank" className="font-bold text-blue underline underline-offset-4">{l.label}</a></li>; })}</ul>

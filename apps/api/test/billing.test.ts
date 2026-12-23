@@ -15,8 +15,8 @@ const membership = async (userId: string) => (await db.one(sql`select * from mem
 /** Checks that must hold whatever has happened. */
 async function booksBalance() {
   expect((await db.one(sql`select coalesce(sum(pence), 0) as n from ledger_entries`))!.n).toBe(0);
-  const taken = (await db.one(sql`select coalesce(sum(pence), 0) as n from test_charges where status = 'succeeded' and not refunded`))!.n;
-  const cash = (await db.one(sql`select coalesce(sum(pence), 0) as n from ledger_entries e where account = 'cash' and kind <> 'payout' and not exists (select 1 from payment_attempts a where a.invoice_id = e.invoice_id and a.reference like 'pi\\_%')`))!.n;
+  const taken = (await db.one(sql`select coalesce(sum(pence), 0) as n from test_charges t where status = 'succeeded' and not refunded and not exists (select 1 from payment_attempts x join invoices i on i.id = x.invoice_id where x.key = t.key and i.kind = 'order')`))!.n;
+  const cash = (await db.one(sql`select coalesce(sum(pence), 0) as n from ledger_entries e where account = 'cash' and kind <> 'payout' and not exists (select 1 from invoices i where i.id = e.invoice_id and i.kind = 'order') and not exists (select 1 from payment_attempts a where a.invoice_id = e.invoice_id and a.reference like 'pi\\_%')`))!.n;
   expect(cash).toBe(taken);
   expect((await db.one(sql`select count(*) as n from (select invoice_id from payment_attempts where status = 'succeeded' group by 1 having count(*) > 1) x`))!.n).toBe(0);
   expect((await db.one(sql`select count(*) as n from invoices i where net_pence <> (select coalesce(sum(pence), 0) from invoice_lines where invoice_id = i.id)`))!.n).toBe(0);

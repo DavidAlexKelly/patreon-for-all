@@ -31,7 +31,8 @@ export interface Payments {
   charge(c: Charge): Promise<ChargeResult>;
   /** Finds out what happened to a charge. `start` allows sending one that never left. `giveUp` cancels one still waiting for the person. */
   check(c: Charge & { start: boolean; giveUp: boolean }): Promise<ChargeResult>;
-  refund(key: string, reference: string): Promise<void>;
+  /** Gives money back until the total returned is `pence`, or all of it. Safe to repeat. */
+  refund(key: string, reference: string, pence?: number): Promise<void>;
   /** Sends a creator's earnings. Returns the payment company's reference. */
   payout(p: { key: string; tries: number; creatorId: string; pence: number }): Promise<string>;
 }
@@ -48,8 +49,8 @@ export const testPayments: Payments & { outcome: (userId: string) => "succeeded"
     return { status: c!.status, reference: `test_${key}` };
   },
   check: (c) => testPayments.charge(c),
-  async refund(key) {
-    await db.run(sql`update test_charges set refunded = true where key = ${key} and status = 'succeeded'`);
+  async refund(key, _reference, pence) {
+    await db.run(sql`update test_charges set refunded = (${pence ?? null}::int is null or pence <= ${pence ?? 0}::int), refunded_pence = least(pence, greatest(refunded_pence, coalesce(${pence ?? null}::int, pence))) where key = ${key} and status = 'succeeded'`);
   },
   payout: async ({ key }) => `test_${key}`,
 };
@@ -58,5 +59,5 @@ const live: Payments = stripePayments ?? testPayments;
 export const payments: Payments = {
   ...live,
   // Bills paid with pretend money before Stripe was connected are given back as pretend money.
-  refund: (key, reference) => (reference.startsWith("test_") ? testPayments : live).refund(key, reference),
+  refund: (key, reference, pence) => (reference.startsWith("test_") ? testPayments : live).refund(key, reference, pence),
 };

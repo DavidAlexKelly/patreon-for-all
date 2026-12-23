@@ -10,7 +10,7 @@ import { CreatorOnly } from "./guard";
 import { CreatorFace } from "./print";
 import { Check, Choice, Select, cx } from "./ui";
 
-const nav = [["/studio", "Overview"], ["/studio/posts", "Posts"], ["/studio/upload", "Bulk upload"], ["/studio/collections", "Collections"], ["/studio/tiers", "Tiers"], ["/studio/members", "Members"], ["/studio/earnings", "Earnings"], ["/studio/page", "Your page"], ["/studio/settings", "Settings"], ["/studio/import", "Move from Patreon"]];
+const nav = [["/studio", "Overview"], ["/studio/posts", "Posts"], ["/studio/upload", "Bulk upload"], ["/studio/collections", "Collections"], ["/studio/tiers", "Tiers"], ["/studio/commissions", "Commissions"], ["/studio/members", "Members"], ["/studio/earnings", "Earnings"], ["/studio/page", "Your page"], ["/studio/settings", "Settings"], ["/studio/import", "Move from Patreon"]];
 
 export function Studio({ title, action, children }: { title: string; action?: ReactNode; children: (c: Creator) => ReactNode }) {
   const path = usePathname();

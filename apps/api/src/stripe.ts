@@ -157,12 +157,13 @@ export const stripePayments: Payments | null = stripe && {
     if (c.present) return c.giveUp ? stop(pi, c) : { status: "unknown" };
     return c.start ? send(c) : { status: "unknown" };
   },
-  async refund(key, reference) {
+  async refund(key, reference, pence) {
     const sorry = new Problem(502, "The refund didn't go through, so nothing has changed. Try again, or look the payment up in Stripe.");
     try {
       const pi = await stripe.paymentIntents.retrieve(reference, { expand: ["latest_charge"] });
-      if ((pi.latest_charge as Stripe.Charge | null)?.refunded) return;
-      const r = await stripe.refunds.create({ payment_intent: reference, metadata: { key } }, { idempotencyKey: `${key}-refund` });
+      const ch = pi.latest_charge as Stripe.Charge | null, already = ch?.amount_refunded ?? 0;
+      if (ch?.refunded || (pence !== undefined && already >= pence)) return;
+      const r = await stripe.refunds.create({ payment_intent: reference, metadata: { key }, ...(pence === undefined ? {} : { amount: pence - already }) }, { idempotencyKey: `${key}-refund${pence === undefined ? "" : `-${pence}`}` });
       if (r.status === "failed" || r.status === "canceled") throw sorry;
     } catch (err) {
       if (code(err) === "charge_already_refunded") return;

@@ -108,8 +108,11 @@ export function fakeStripe() {
       const pi = find("payment_intent", p.payment_intent), ch = find("charge", pi.latest_charge);
       if (ch.disputed) throw invalid("This charge has been charged back.", "charge_disputed");
       if (ch.refunded) throw invalid("Charge has already been refunded.", "charge_already_refunded");
-      Object.assign(ch, { refunded: true, amount_refunded: ch.amount });
-      const r = { id: id("re"), object: "refund", amount: ch.amount, status: "succeeded" };
+      const amount = p.amount ? +p.amount : ch.amount - ch.amount_refunded;
+      if (amount > ch.amount - ch.amount_refunded) throw invalid("Refund amount is greater than unrefunded amount on charge.");
+      ch.amount_refunded += amount;
+      ch.refunded = ch.amount_refunded === ch.amount;
+      const r = { id: id("re"), object: "refund", amount, status: "succeeded" };
       of("refund").set(r.id, r);
       return r;
     }

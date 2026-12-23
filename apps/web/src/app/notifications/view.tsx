@@ -1,13 +1,13 @@
 "use client";
 
-import { Bell, CreditCard, Mail, MessageCircle, UserPlus } from "lucide-react";
+import { Bell, Brush, CreditCard, Mail, MessageCircle, UserPlus } from "lucide-react";
 import Link from "next/link";
 import { SignedIn } from "@/components/guard";
 import { BusyButton, Empty, cx } from "@/components/ui";
 import { dateTime } from "@app/shared/format";
 import { actions, useStore } from "@/lib/store";
 
-const icons = { post: Bell, comment: MessageCircle, message: Mail, billing: CreditCard, member: UserPlus };
+const icons = { post: Bell, comment: MessageCircle, message: Mail, billing: CreditCard, member: UserPlus, order: Brush };
 export function Notifications() {
   const s = useStore();
   return (

@@ -1,7 +1,7 @@
 "use client";
 
 import { createContext, type ReactNode, useCallback, useContext, useEffect, useMemo, useSyncExternalStore } from "react";
-import type { Creator, Interval, PaymentMethod, PostInput, Report, Slice, State, Tier, User } from "@app/shared/types";
+import type { Creator, Interval, Offer, PaymentMethod, PostInput, Report, Slice, State, Tier, User } from "@app/shared/types";
 import { approve } from "./pay";
 import { say } from "./toast";
 
@@ -26,7 +26,7 @@ interface Local extends State {
   epoch: number;
 }
 const blank: Local = {
-  viewer: null, unread: { notices: 0, messages: 0 }, people: [], creators: [], tiers: [], collections: [], posts: [], comments: [], follows: [], memberships: [], bills: [], threads: [], blocks: [],
+  viewer: null, unread: { notices: 0, messages: 0 }, people: [], creators: [], tiers: [], offers: [], orders: [], collections: [], posts: [], comments: [], follows: [], memberships: [], bills: [], threads: [], blocks: [],
   notices: [], members: [], earnings: [], reports: [], audit: [], renewalsPaused: false, ready: false, dev: false, providers: [], stripeKey: null, status: {}, message: {}, lists: {}, epoch: 0,
 };
 let state = blank;
@@ -35,7 +35,7 @@ const set = (next: Local) => { state = next; listeners.forEach((l) => l()); };
 const subscribe = (fn: () => void) => { listeners.add(fn); return () => listeners.delete(fn); };
 
 /** These merge by id. Everything else in a slice replaces what was there. */
-const merged = ["people", "creators", "tiers", "collections", "posts", "comments", "bills", "threads"] as const;
+const merged = ["people", "creators", "tiers", "offers", "orders", "collections", "posts", "comments", "bills", "threads"] as const;
 function merge(s: Local, slice: Slice, key = ""): Local {
   const { list: _l, next: _n, gone, id: _i, ...data } = slice;
   let base = s;
@@ -143,11 +143,11 @@ export function useLive() {
     const source = new EventSource("/api/live");
     let first = true;
     const reload = (keys: string[]) => keys.filter((k) => state.status[k] === "ok").forEach((k) => void load(k));
-    source.onopen = () => { if (!first) { void loadMe(); reload(Object.keys(state.status).filter((k) => k.startsWith("thread") || k === "notices")); } first = false; };
+    source.onopen = () => { if (!first) { void loadMe(); reload(Object.keys(state.status).filter((k) => k.startsWith("thread") || k.startsWith("order") || k === "notices")); } first = false; };
     source.onmessage = (e) => {
       const { what, id: thread } = JSON.parse(e.data) as { what: string; id: string };
       void loadMe();
-      reload(what === "message" ? ["threads", `thread/${thread}`] : ["notices"]);
+      reload(what === "message" ? ["threads", `thread/${thread}`] : what === "order" ? ["orders", `order/${thread}`, "studio"] : ["notices"]);
     };
     return () => source.close();
   }, [id]);
@@ -186,6 +186,19 @@ export const actions = {
   join: async (input: { creatorId: string; tierId: string; interval: Interval; method: PaymentMethod; key: string; token?: string }) => paidUp(await approve(state.stripeKey, await tryAct("join", input), checkPayment)),
   payBill: async (id: string) => { const r = await approve(state.stripeKey, await tryAct("payBill", { id }), checkPayment); await load("memberships"); return r; },
   addMethod: async (token: string) => { const r = await approve(state.stripeKey, await tryAct("addMethod", { token }), (id) => tryAct("checkMethod", { id })); await loadMe(); return r; },
+  saveOffer: (o: Omit<Offer, "id" | "creatorId"> & { id?: string }) => act("saveOffer", o),
+  requestOrder: (offerId: string, brief: string, files: string[]) => act("requestOrder", { offerId, brief, files }),
+  quoteOrder: (i: { id: string; pricePence: number; days: number; changes: number; note: string }) => act("quoteOrder", i),
+  declineOrder: (id: string, note: string) => act("declineOrder", { id, note }),
+  payOrder: async (i: { id: string; pricePence: number; method: PaymentMethod; key: string; token?: string }) => { try { return await paidUp(await approve(state.stripeKey, await tryAct("payOrder", i), checkPayment)); } finally { await load(`order/${i.id}`); } },
+  messageOrder: (id: string, text: string, files: string[]) => act("messageOrder", { id, text, files }),
+  deliverOrder: (id: string, text: string, files: string[]) => act("deliverOrder", { id, text, files }),
+  askChanges: (id: string, text: string, files: string[]) => act("askChanges", { id, text, files }),
+  approveOrder: (id: string) => act("approveOrder", { id }),
+  endOrder: (id: string, refundPence: number) => act("endOrder", { id, refundPence }),
+  answerEnd: (id: string, accept: boolean, refundPence: number) => act("answerEnd", { id, accept, refundPence }),
+  reportOrder: (id: string, text: string) => act("reportOrder", { id, text }),
+  settleOrder: (id: string, refundPence: number, note: string) => act("settleOrder", { id, refundPence, note }),
   payoutPage: () => act("payoutPage"),
   checkPayouts: () => act("checkPayouts"),
   changePlan: (membershipId: string, tierId: string, interval: Interval) => act("changePlan", { membershipId, tierId, interval }),

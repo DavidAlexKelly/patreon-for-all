@@ -10,7 +10,8 @@ vi.stubEnv("STRIPE_WEBHOOK_SECRET", `whsec_other, ${SECRET}`);
 vi.stubEnv("STRIPE_API_URL", `http://127.0.0.1:${port}`);
 const { db, pool, sql } = await import("../src/db");
 const { runBilling, runPayouts } = await import("../src/billing");
-const { person, creator: page, joining, server } = await import("./help");
+const { runOrders } = await import("../src/orders");
+const { person, creator: page, joining, members, server } = await import("./help");
 type Session = Awaited<ReturnType<typeof person>>;
 
 const at = (s: string) => new Date(`${s}T12:00:00.000Z`);
@@ -331,6 +332,49 @@ describe("paying creators", () => {
     expect((await hook("v2.core.account[configuration.recipient].capability_status_updated", { id: c.account })).statusCode).toBe(200);
     expect((await join(p, c, "ok")).status).toBe(400);
     expect((await c.act("payoutPage")).body.url).toContain("account_onboarding");
+  });
+});
+
+describe("commissions with Stripe", () => {
+  async function commission() {
+    const c = await creator(), p = await person();
+    await members(c);
+    await c.act("updateCreator", { commissionsOpen: true });
+    const offerId = (await c.act("saveOffer", { title: "Portrait", description: "", pricePence: 6000, days: 21, changes: 2 })).body.offers![0].id;
+    const id = (await p.act("requestOrder", { offerId, brief: "A dog" })).body.id!;
+    await c.act("quoteOrder", { id, pricePence: 6000, days: 21, changes: 2, note: "" });
+    const pay = (token?: string) => p.act("payOrder", { id, pricePence: 6000, method: "card", key: crypto.randomUUID(), ...(token ? { token: `ctoken_${token}` } : {}) });
+    return { c, p, id, pay };
+  }
+  const refundedAt = async (p: Session) => { const [pi] = await taken(p); return fake.of("charge").get(pi!.latest_charge)!; };
+  it("takes the payment after the bank approves it, and refunds part of it once", async () => {
+    const { c, p, id, pay } = await commission();
+    const r = await pay("3ds");
+    expect((await p.get(`/api/s/order/${id}`)).body.orders![0]).toMatchObject({ status: "quoted", busy: true });
+    fake.approve(r.body.secret!);
+    await p.act("checkPayment", { id: r.body.id });
+    await c.act("endOrder", { id, refundPence: 3600 });
+    fake.control.loseNext = 3;
+    expect((await p.act("answerEnd", { id, accept: true, refundPence: 3600 })).status).toBe(502);
+    fake.control.loseNext = 0;
+    await runOrders();
+    const ch = await refundedAt(p);
+    expect(ch).toMatchObject({ amount: 7200, amount_refunded: 3600, refunded: false });
+    const staff = await person("Watcher");
+    await db.run(sql`update profiles set role = 'admin' where user_id = ${staff.id}`);
+    await hook("charge.refunded", ch); // Stripe telling us about our own refund isn't news
+    expect((await staff.get("/api/s/notices")).body.notices).toEqual([]);
+    expect((await p.get(`/api/s/order/${id}`)).body.orders![0]).toMatchObject({ status: "done", refundPence: 3600 });
+    await balanced();
+  });
+  it("cancels the commission when the payment is refunded in Stripe's dashboard", async () => {
+    const { p, id, pay } = await commission();
+    await pay("ok");
+    const ch = await refundedAt(p);
+    Object.assign(ch, { refunded: true, amount_refunded: ch.amount });
+    await hook("charge.refunded", ch);
+    expect((await p.get(`/api/s/order/${id}`)).body.orders![0].status).toBe("cancelled");
+    await balanced();
   });
 });
 

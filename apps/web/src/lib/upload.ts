@@ -28,7 +28,7 @@ export class Upload {
   private flying = new Map<XMLHttpRequest, number>();
   private run = 0;
   private cancelled = false;
-  constructor(readonly file: File, private readonly progress: (sent: number) => void) {}
+  constructor(readonly file: File, private readonly progress: (sent: number) => void, /** For a commission, rather than a post. */ private readonly commission = false) {}
 
   private report() {
     const size = this.info?.partBytes ?? 1;
@@ -53,7 +53,7 @@ export class Upload {
   /** Resolves when the file is stored, or with null if it was paused. */
   async start(): Promise<{ id: string; kind: "image" | "audio" | "video" | "file" } | null> {
     const run = ++this.run, stopped = () => run !== this.run;
-    this.info ??= await persist(() => call<{ id: string; partBytes: number; parts: number }>("POST", "uploads", { name: this.file.name, size: this.file.size }));
+    this.info ??= await persist(() => call<{ id: string; partBytes: number; parts: number }>("POST", "uploads", { name: this.file.name, size: this.file.size, ...(this.commission ? { commission: true } : {}) }));
     const { id, partBytes, parts } = this.info;
     const todo = Array.from({ length: parts }, (_, i) => i + 1).filter((n) => !this.done.has(n));
     const worker = async () => {

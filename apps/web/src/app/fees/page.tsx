@@ -25,6 +25,7 @@ export default function Fees() {
       <dl className="mt-16 space-y-8 text-lg">
         {[
           ["The creator", `Gets everything left after the two costs below. We pay it into their bank on the ${payoutDay}th of the next month, once it adds up to ${money(minPayoutPence)}. Smaller amounts wait, because each payout costs us about £2.`],
+          ["Commissions", "One-off work splits the same way, with the same rates. We hold the payment until the person who asked approves the work."],
           ["Card costs", `Stripe charges ${pct(pricing.cardRate)} plus ${pricing.cardFixedPence}p for a UK card. That fixed ${pricing.cardFixedPence}p is why combined bills and yearly plans help creators.`],
           ["Running the site", `${pct(pricing.platformRate)} of the creator's price pays for hosting, support, moderation and a reserve. This rate is an example and hasn't been finally set.`],
           ["VAT", `Where it applies, we add ${pct(pricing.vatRate)} VAT at checkout and pass it on. You always see the full price before you pay.`],

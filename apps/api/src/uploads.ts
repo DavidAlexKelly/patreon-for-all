@@ -1,4 +1,4 @@
-import { limits } from "@app/shared/config";
+import { commissionRules, limits } from "@app/shared/config";
 import { fileSize } from "@app/shared/format";
 import { db, newId, sql, tx } from "./db";
 import { Problem, missing } from "./problem";
@@ -6,7 +6,8 @@ import { type Part, kindOfType, sniff, storage } from "./storage";
 import { type Viewer, needCreator, nobody } from "./viewer";
 import { canOpen } from "@app/shared/access";
 
-export async function startUpload(v: Viewer, name: string, size: number) {
+export async function startUpload(v: Viewer, name: string, size: number, forOrder = false) {
+  if (forOrder) return startOrderUpload(v, name, size);
   const creatorId = needCreator(v);
   if (size > limits.uploadBytes) throw new Problem(400, `${name} is over ${fileSize(limits.uploadBytes)}.`);
   const id = newId(), key = `${creatorId}/${id}`;
@@ -21,8 +22,22 @@ export async function startUpload(v: Viewer, name: string, size: number) {
   return { id, partBytes: limits.partBytes, parts: Math.ceil(size / limits.partBytes) };
 }
 
+/** A file for a commission, from either person. It belongs to them, not to a creator page. */
+async function startOrderUpload(v: Viewer, name: string, size: number) {
+  if (size > commissionRules.fileBytes) throw new Problem(400, `${name} is over ${fileSize(commissionRules.fileBytes)}.`);
+  const id = newId(), key = `commissions/${v.id}/${id}`;
+  await tx(async (q) => {
+    await q.one(sql`select 1 from profiles where user_id = ${v.id} for update`);
+    const used = (await q.one(sql`select coalesce(sum(size), 0) as n from files where user_id = ${v.id}`))!.n;
+    if (used + size > commissionRules.storageBytes) throw new Problem(400, `That would take you over ${fileSize(commissionRules.storageBytes)} of commission files.`);
+    await q.run(sql`insert into files (id, user_id, key, name, size) values (${id}, ${v.id}, ${key}, ${name}, ${size})`);
+  });
+  await db.run(sql`update files set upload_id = ${await storage.start(key)} where id = ${id}`);
+  return { id, partBytes: limits.partBytes, parts: Math.ceil(size / limits.partBytes) };
+}
+
 async function mine(v: Viewer, id: string) {
-  const f = await db.one(sql`select * from files where id = ${id} and creator_id = ${needCreator(v)}`);
+  const f = await db.one(sql`select * from files where id = ${id} and (user_id = ${v.id} or creator_id = ${v.creatorId ?? null})`);
   if (!f) throw missing("That upload");
   return f;
 }
@@ -50,6 +65,7 @@ export async function finishUpload(v: Viewer, id: string, parts: Part[]) {
 export async function cancelUpload(v: Viewer, id: string) {
   const f = await mine(v, id);
   if (await db.one(sql`select 1 from posts where file_id = ${id}`)) throw new Problem(409, "A post is using that file.");
+  if (f.event_id) throw new Problem(409, "That file has already been sent.");
   if (f.upload_id) await storage.cancel(f.key, f.upload_id);
   await dropFile(id, f.key);
 }
@@ -66,9 +82,16 @@ export async function fileLink(v: Viewer | null, postId: string) {
   return storage.link(p.key, p.name, p.type);
 }
 
+/** A short-lived link to a file sent in a commission, for the two people in it and staff. */
+export async function orderFileLink(v: Viewer, id: string) {
+  const f = await db.one(sql`select f.* from files f join order_events e on e.id = f.event_id join orders o on o.id = e.order_id join creators c on c.id = o.creator_id where f.id = ${id} and f.status = 'ready' and (${v.id} in (o.user_id, c.user_id) or ${v.role === "admin"})`);
+  if (!f) throw missing("That file");
+  return storage.link(f.key, f.name, f.type);
+}
+
 /** Removes files no post uses, once they're a day old. */
 export async function cleanFiles() {
-  const old = await db.all(sql`select * from files f where created_at < now() - interval '1 day' and not exists (select 1 from posts where file_id = f.id) limit 500`);
+  const old = await db.all(sql`select * from files f where created_at < now() - interval '1 day' and event_id is null and not exists (select 1 from posts where file_id = f.id) limit 500`);
   for (const f of old) {
     if (f.upload_id) await storage.cancel(f.key, f.upload_id);
     await dropFile(f.id, f.key);

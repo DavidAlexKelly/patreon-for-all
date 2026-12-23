@@ -1,9 +1,10 @@
 import { canOpen } from "@app/shared/access";
 import { limits } from "@app/shared/config";
-import type { Access, Bill, Collection, Comment, Creator, Member, Message, Notice, Person, Post, Slice, Thread, Tier } from "@app/shared/types";
+import type { Access, Bill, Collection, Comment, Creator, Member, Message, Notice, Offer, Order, Person, Post, Slice, Thread, Tier } from "@app/shared/types";
 import { earningsOf, renewalsPaused } from "./billing";
 import { type Db, type Row, type Sql, db, sql } from "./db";
 import { Problem, missing } from "./problem";
+import { eventsOf, listOrders, openOrder, payingMembers, stateOf } from "./orders";
 import { type Viewer, needCreator, needStaff, nobody, publicUser, toMembership } from "./viewer";
 
 type V = Viewer | null;
@@ -13,9 +14,17 @@ const byId = <T extends { id: string }>(list: T[]) => [...new Map(list.map((x) =
 export const toCreator = (r: Row): Creator => ({
   id: r.id, slug: r.slug, userId: r.user_id, name: r.name, person: r.person, tagline: r.tagline, about: r.about, category: r.category, motif: r.motif, links: r.links,
   quarterly: r.quarterly, yearly: r.yearly, yearlyDiscount: r.yearly_discount, messagesFrom: r.messages_from, payoutsReady: r.payouts_ready,
+  commissionsOpen: r.commissions_open, commissionsFrom: r.commissions_from, commissionSlots: r.commission_slots,
 });
 export const toTier = (r: Row): Tier => ({ id: r.id, creatorId: r.creator_id, name: r.name, pricePence: r.price_pence, description: r.description, benefits: r.benefits, archived: r.archived });
 export const toCollection = (r: Row): Collection => ({ id: r.id, creatorId: r.creator_id, name: r.name, description: r.description });
+export const getOffers = async (creatorId: string, all = false): Promise<Offer[]> => (await db.all(sql`select * from offers where creator_id = ${creatorId} and (${all} or not closed) order by created_at, id`)).map((r) => ({ id: r.id, creatorId: r.creator_id, title: r.title, description: r.description, pricePence: r.price_pence, days: r.days, changes: r.changes, closed: r.closed }));
+const maybe = (d: Date | null) => (d ? d.toISOString() : null);
+const toOrder = (r: Row): Order => ({
+  id: r.id, creatorId: r.creator_id, userId: r.user_id, client: r.client_name, title: r.title, status: r.status, pricePence: r.price_pence, days: r.days, changes: r.changes, changesUsed: r.changes_used, wasDelivered: r.was_delivered,
+  createdAt: iso(r.created_at), changedAt: iso(r.changed_at), dueAt: maybe(r.due_at), reviewBy: maybe(r.review_by), releaseAt: maybe(r.release_at), released: !!r.released_at,
+  proposal: r.proposal, refundPence: r.refund_pence, billId: r.bill_status === "open" ? null : r.bill_id, busy: !!r.settling || r.bill_status === "open", disputed: r.bill_status === "disputed",
+});
 const accessOf = (r: Row): Access => (r.access === "tiers" ? { type: "tiers", tierIds: r.tier_ids } : { type: r.access });
 
 /** Turns a row into what this viewer may see. Locked posts lose their text, file and link here. */
@@ -74,7 +83,7 @@ export async function creatorPage(v: V, slug: string, before?: string): Promise<
   const [c] = await getCreators(sql`c.slug = ${slug} and ${visible}`);
   if (!c) throw missing("That creator");
   const posts = page(await getPosts(v, sql`p.creator_id = ${c.id} and p.status = 'published' and ${cursor(before)}`, sql`order by p.publish_at desc, p.id desc limit ${limits.pageSize + 1}`), limits.pageSize);
-  return { creators: [c], tiers: (await getTiers([c.id])).filter((t) => !t.archived || v?.reader(c.id).membership?.tierId === t.id), collections: await getCollections(c.id), ...posts };
+  return { creators: [{ ...c, commissions: await stateOf(c) }], offers: await getOffers(c.id), tiers: (await getTiers([c.id])).filter((t) => !t.archived || v?.reader(c.id).membership?.tierId === t.id), collections: await getCollections(c.id), ...posts };
 }
 export async function collectionPage(v: V, id: string, before?: string): Promise<Slice> {
   return page(await getPosts(v, sql`p.collection_id = ${id} and p.status = 'published' and ${cursor(before)}`, sql`order by p.publish_at desc, p.id desc limit ${limits.pageSize + 1}`), limits.pageSize);
@@ -104,7 +113,7 @@ export async function feed(v: Viewer, f: { before?: string; creator?: string; ki
 
 async function bills(where: Sql, limit = 200): Promise<Bill[]> {
   const rows = await db.all(sql`select i.*, (select json_agg(json_build_object('creatorId', l.creator_id, 'label', l.label, 'pence', l.pence) order by l.id) from invoice_lines l where l.invoice_id = i.id) as lines from invoices i where ${where} order by i.created_at desc limit ${limit}`);
-  return rows.map((r) => ({ id: r.id, userId: r.user_id, date: iso(r.created_at), lines: r.lines ?? [], vatPence: r.vat_pence, method: r.method, feePence: r.fee_pence, status: r.status }));
+  return rows.map((r) => ({ id: r.id, userId: r.user_id, date: iso(r.created_at), lines: r.lines ?? [], vatPence: r.vat_pence, method: r.method, feePence: r.fee_pence, refundPence: r.refund_pence, status: r.status }));
 }
 const creatorsIn = (list: Bill[], extra: string[] = []) => getCreators(sql`c.id = any(${[...new Set([...extra, ...list.flatMap((b) => b.lines.map((l) => l.creatorId))])]})`);
 
@@ -117,6 +126,16 @@ export async function billPage(v: Viewer, id: string): Promise<Slice> {
   const list = await bills(sql`i.id = ${id} and i.user_id = ${v.id}`);
   if (!list.length) throw missing("That bill");
   return { bills: list, creators: await creatorsIn(list) };
+}
+
+export async function ordersPage(v: Viewer): Promise<Slice> {
+  const rows = await listOrders(sql`o.user_id = ${v.id}`);
+  return { orders: rows.map(toOrder), creators: await getCreators(sql`c.id = any(${[...new Set(rows.map((r) => r.creator_id as string))]})`) };
+}
+export async function orderPage(v: Viewer, id: string): Promise<Slice> {
+  const { o } = await openOrder(v, id), [events, creators] = await Promise.all([eventsOf(id), getCreators(sql`c.id = ${o.creator_id}`)]);
+  const people = await db.all(sql`select id, name from "user" where id = any(${[...new Set([o.user_id, o.owner_id, ...events.map((e) => e.from).filter((x): x is string => !!x)])]})`);
+  return { orders: [{ ...toOrder(o), events }], creators, people: people.map((p) => ({ id: p.id, name: p.name })) };
 }
 
 export async function threads(v: Viewer, id?: string): Promise<Slice> {
@@ -156,11 +175,11 @@ export async function membersOf(creatorId: string): Promise<Member[]> {
 
 export async function studio(v: Viewer): Promise<Slice> {
   const id = needCreator(v);
-  const [creators, tiers, collections, posts, members, earnings, recent] = await Promise.all([
-    getCreators(sql`c.id = ${id}`), getTiers([id]), getCollections(id), getPosts(v, sql`p.creator_id = ${id}`, sql`order by p.publish_at desc, p.id desc limit 5000`), membersOf(id), earningsOf(id),
+  const [[creator], tiers, collections, posts, members, earnings, offers, orders, paying, recent] = await Promise.all([
+    getCreators(sql`c.id = ${id}`), getTiers([id]), getCollections(id), getPosts(v, sql`p.creator_id = ${id}`, sql`order by p.publish_at desc, p.id desc limit 5000`), membersOf(id), earningsOf(id), getOffers(id, true), listOrders(sql`o.creator_id = ${id}`), payingMembers(id),
     db.all(sql`select c.*, u.name from comments c join posts p on p.id = c.post_id join "user" u on u.id = c.user_id where p.creator_id = ${id} and c.user_id <> ${v.id} order by c.created_at desc limit 5`),
   ]);
-  return { creators, tiers, collections, posts, members, earnings, list: recent.map((r) => r.id), comments: recent.map((r) => ({ id: r.id, postId: r.post_id, userId: r.user_id, text: r.text, at: iso(r.created_at), ...(r.parent_id ? { parentId: r.parent_id } : {}) })), people: byId(recent.map((r) => ({ id: r.user_id, name: r.name }))) };
+  return { creators: [{ ...creator, commissions: await stateOf(creator), payingMembers: paying }], offers, orders: orders.map(toOrder), tiers, collections, posts, members, earnings, list: recent.map((r) => r.id), comments: recent.map((r) => ({ id: r.id, postId: r.post_id, userId: r.user_id, text: r.text, at: iso(r.created_at), ...(r.parent_id ? { parentId: r.parent_id } : {}) })), people: byId(recent.map((r) => ({ id: r.user_id, name: r.name }))) };
 }
 export async function studioPost(v: Viewer, id: string): Promise<Slice> {
   const creatorId = needCreator(v);
@@ -171,15 +190,16 @@ export async function studioPost(v: Viewer, id: string): Promise<Slice> {
 
 export async function admin(v: Viewer): Promise<Slice> {
   needStaff(v);
-  const [people, reports, list, audit, paused] = await Promise.all([
+  const [people, reports, list, audit, paused, problems] = await Promise.all([
     db.all(sql`select u.id, u.name, u.email, p.role, p.suspended_at, c.id as creator_id from "user" u join profiles p on p.user_id = u.id left join creators c on c.user_id = u.id where p.deleted_at is null order by u."createdAt" desc limit 1000`),
-    db.all(sql`select * from reports where status = 'open' order by created_at desc limit 200`), bills(sql`i.status <> 'failed'`), db.all(sql`select * from audit_log order by id desc limit 200`), renewalsPaused(),
+    db.all(sql`select * from reports where status = 'open' order by created_at desc limit 200`), bills(sql`i.status <> 'failed'`), db.all(sql`select * from audit_log order by id desc limit 200`), renewalsPaused(), listOrders(sql`o.status = 'problem'`),
   ]);
   const reported = reports.filter((r) => r.target_type === "message").map((r) => r.target_id);
   const msgs = await db.all(sql`select * from messages where thread_id = any(${reported}) order by created_at desc limit 500`);
   return {
     people: people.map((r) => ({ id: r.id, name: r.name, email: r.email, role: r.role === "admin" ? "admin" : r.creator_id ? "creator" : "fan", suspended: !!r.suspended_at })),
     reports: reports.map((r) => ({ id: r.id, targetType: r.target_type, targetId: r.target_id, targetLabel: r.target_label, href: r.href, reason: r.reason, detail: r.detail, by: r.user_id, at: iso(r.created_at), status: r.status, ...(r.target_type === "message" ? { messages: msgs.filter((m) => m.thread_id === r.target_id).slice(0, 30).reverse().map((m) => ({ id: m.id, from: m.from_id ?? "", text: m.text, at: iso(m.created_at) })) } : {}) })),
+    orders: problems.map(toOrder), creators: await getCreators(sql`c.id = any(${problems.map((o) => o.creator_id as string)})`),
     bills: list, audit: audit.map((a) => ({ id: String(a.id), at: iso(a.created_at), who: a.who, action: a.action })), renewalsPaused: paused,
   };
 }
@@ -187,9 +207,10 @@ export async function admin(v: Viewer): Promise<Slice> {
 /** Everything we hold about someone, for the download in Settings. */
 export async function exportData(v: Viewer) {
   const id = v.id;
-  const [profile, commentRows, messageRows, ms, billRows, follows, posts] = await Promise.all([
+  const [profile, commentRows, messageRows, ms, billRows, follows, commissions, commissionMessages, posts] = await Promise.all([
     me(v), db.all(sql`select post_id, text, created_at from comments where user_id = ${id}`), db.all(sql`select thread_id, text, created_at from messages where from_id = ${id}`), db.all(sql`select * from memberships where user_id = ${id}`),
-    bills(sql`i.user_id = ${id}`, 10_000), db.all(sql`select creator_id, created_at from follows where user_id = ${id}`), v.creatorId ? db.all(sql`select title, kind, body, access, status, publish_at from posts where creator_id = ${v.creatorId}`) : [],
+    bills(sql`i.user_id = ${id}`, 10_000), db.all(sql`select creator_id, created_at from follows where user_id = ${id}`),
+    listOrders(sql`o.user_id = ${id} or c.user_id = ${id}`, 10_000), db.all(sql`select order_id, kind, text, created_at from order_events where from_id = ${id}`), v.creatorId ? db.all(sql`select title, kind, body, access, status, publish_at from posts where creator_id = ${v.creatorId}`) : [],
   ]);
-  return { account: profile.viewer, comments: commentRows, messages: messageRows, memberships: ms, bills: billRows, joined: follows, posts };
+  return { account: profile.viewer, comments: commentRows, messages: messageRows, memberships: ms, bills: billRows, joined: follows, commissions: commissions.map(toOrder), commissionMessages, posts };
 }

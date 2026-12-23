@@ -27,10 +27,11 @@ export function BillView({ id }: { id: string }) {
           <dl className="mt-8 space-y-3 text-lg">
             {b.lines.map((l, i) => <div key={i} className={row}><dt><strong>{s.creators.find((c) => c.id === l.creatorId)?.name ?? "Closed account"}</strong><span className="block text-base text-soft">{l.label}</span></dt><dd className="tabular-nums">{moneyExact(l.pence)}</dd></div>)}
             <div className={row}><dt>VAT</dt><dd className="tabular-nums">{moneyExact(b.vatPence)}</dd></div>
-            <div className={`${row} border-t-2 border-line pt-3 font-display text-2xl font-bold`}><dt>Total</dt><dd className="tabular-nums">{moneyExact(net + b.vatPence)}</dd></div>
+            {b.status === "paid" && b.refundPence > 0 && <div className={row}><dt>Refunded</dt><dd className="tabular-nums">-{moneyExact(b.refundPence)}</dd></div>}
+            <div className={`${row} border-t-2 border-line pt-3 font-display text-2xl font-bold`}><dt>{b.status === "paid" && b.refundPence > 0 ? "You paid" : "Total"}</dt><dd className="tabular-nums">{moneyExact(net + b.vatPence - (b.status === "paid" ? b.refundPence : 0))}</dd></div>
           </dl>
-          <h2 className="mt-12 mb-3 text-2xl">Where it {b.status === "paid" ? "went" : "would go"}, before VAT</h2>
-          <SplitBar split={sumSplits(splitBill(b.lines.map((l) => l.pence), b.feePence))} creatorLabel={b.lines.length > 1 ? "Creators" : "Creator"} />
+          {!b.refundPence && <><h2 className="mt-12 mb-3 text-2xl">Where it {b.status === "paid" ? "went" : "would go"}, before VAT</h2>
+          <SplitBar split={sumSplits(splitBill(b.lines.map((l) => l.pence), b.feePence))} creatorLabel={b.lines.length > 1 ? "Creators" : "Creator"} /></>}
         </div>
       );
     }}</SignedIn>

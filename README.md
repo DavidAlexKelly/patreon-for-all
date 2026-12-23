@@ -60,6 +60,17 @@ Sample creators have no Stripe account, so you can join them but they're never p
 
 **What it doesn't do yet:** Direct Debit is hidden with Stripe on, because Stripe doesn't yet offer it generally for automatic renewals or for payments split between creators. Creators need a UK bank account. Prices are in pounds.
 
+## Commissions
+
+Creators can take one-off work as well as memberships. Someone asks, the creator sends a price or says no, the person pays in full, and the creator delivers on a private page.
+
+- **Who can offer them:** creators with 10 or more paying members. If they drop below that, new requests stop and existing work carries on. Creators choose whether anyone can ask, or only their paying members.
+- **The money:** it's recorded as held, and joins the creator's earnings once the work is approved. If the person doesn't answer within 7 days of delivery, it's approved automatically. A creator's first three commissions wait 14 more days, in case a bank takes a payment back.
+- **Ending early:** a creator can refund everything at any time. Anything else needs both people to agree. After 7 days without an answer, or if either reports a problem, staff decide in the staff area. If nothing is delivered within 7 days of the due date, the person can cancel for a full refund.
+- **Limits:** £5 to £2,000 and up to 60 days a job. Anything still open after 80 days goes to staff.
+
+These numbers are in `commissionRules` in `packages/shared/src/config.ts`. Ask Stripe whether they're happy with payments being held this way, and a solicitor about refund rights for custom work, before going live.
+
 ## How it fits together
 
 | Folder | What it is |
@@ -77,6 +88,7 @@ Inside `apps/api`:
 | `src/billing.ts` | Joining, renewals, retries, refunds, payouts and the ledger |
 | `src/read.ts` | What each page is allowed to see. Locked posts lose their content here |
 | `src/actions.ts` | Every change someone can make, with its checks |
+| `src/orders.ts` | Commissions |
 | `src/payments.ts` | What billing asks of a payment company, and the pretend one |
 | `src/stripe.ts`, `src/webhooks.ts` | The only code that talks to Stripe, and what Stripe tells us |
 | `src/storage.ts` | Files, on local disk or S3-compatible storage |

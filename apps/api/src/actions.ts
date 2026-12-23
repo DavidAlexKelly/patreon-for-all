@@ -1,10 +1,11 @@
 import { z } from "zod";
-import { limits, pricing } from "@app/shared/config";
+import { commissionRules, limits, pricing } from "@app/shared/config";
 import { excerptOf } from "@app/shared/doc";
-import { safeUrl, slugify } from "@app/shared/format";
+import { moneyExact, safeUrl, slugify } from "@app/shared/format";
 import type { DocNode, Slice } from "@app/shared/types";
 import * as billing from "./billing";
 import { type Db, db, isConflict, json, newId, sql, tx } from "./db";
+import * as orders from "./orders";
 import { Problem, missing } from "./problem";
 import * as read from "./read";
 import { kindOfType } from "./storage";
@@ -19,6 +20,12 @@ const optional = (max: number) => z.string().trim().max(max);
 const interval = z.enum(["month", "quarter", "year"]);
 const method = z.enum(["card", "wallet", "debit"]);
 const kind = z.enum(["text", "image", "audio", "video", "file", "link"]);
+
+const files = z.array(id).max(commissionRules.files, `Send up to ${commissionRules.files} files at a time.`).default([]);
+const terms = {
+  pricePence: z.number().int().min(commissionRules.minPence, `The lowest price is ${moneyExact(commissionRules.minPence)}.`).max(commissionRules.maxPence, `The highest price is ${moneyExact(commissionRules.maxPence)}.`),
+  days: z.number().int().min(1, "Allow at least a day.").max(commissionRules.maxDays, `Allow up to ${commissionRules.maxDays} days.`), changes: z.number().int().min(0).max(commissionRules.maxChanges),
+};
 
 const nodeTypes = ["doc", "paragraph", "heading", "bulletList", "orderedList", "listItem", "blockquote", "horizontalRule", "hardBreak", "text"] as const;
 const node: z.ZodType<DocNode> = z.lazy(() => z.object({
@@ -100,6 +107,7 @@ export const actions = {
     const customer = (await db.one(sql`select stripe_customer from profiles where user_id = ${v.id}`))?.stripe_customer ?? null;
     await tx(async (q) => {
       await billing.dropBills(q, v.id);
+      await orders.leave(q, v.id, v.creatorId);
       if (v.creatorId) {
         const paying = (await q.one(sql`select count(*) as n from memberships where creator_id = ${v.creatorId} and status in ('active', 'past_due', 'ending', 'paused') and paid_until > now()`))!.n;
         if (paying) throw new Problem(409, `People have paid to be members of your page (${paying}). Contact support, so we can end or refund those memberships first.`);
@@ -201,15 +209,43 @@ export const actions = {
     return read.threads(v, t.id);
   }),
   readNotices: on(none, async (v) => { await db.run(sql`update notices set read = true where user_id = ${v.id} and not read`); return read.notices(v); }),
-  report: on(z.object({ targetType: z.enum(["post", "comment", "creator", "message"]), targetId: id, reason: text(60), detail: optional(1000) }), async (v, i) => {
+  report: on(z.object({ targetType: z.enum(["post", "comment", "creator", "message", "order"]), targetId: id, reason: text(60), detail: optional(1000) }), async (v, i) => {
     // The label comes from our own records, so a report can't be made to look like something else.
     const target = i.targetType === "post" ? await db.one(sql`select title as label, '/p/' || id as href from posts where id = ${i.targetId} and status = 'published'`)
       : i.targetType === "comment" ? await db.one(sql`select 'Comment: ' || left(c.text, 80) as label, '/p/' || c.post_id as href from comments c where id = ${i.targetId}`)
       : i.targetType === "creator" ? await db.one(sql`select name as label, '/c/' || slug as href from creators where id = ${i.targetId} and closed_at is null`)
+      : i.targetType === "order" ? await db.one(sql`select 'Commission: ' || o.title as label, '/commissions/' || o.id as href from orders o join creators c on c.id = o.creator_id where o.id = ${i.targetId} and ${v.id} in (o.user_id, c.user_id)`)
       : await db.one(sql`select 'Conversation between ' || a.name || ' and ' || b.name as label, '/admin' as href from threads t join "user" a on a.id = t.user_a join "user" b on b.id = t.user_b where t.id = ${i.targetId} and ${v.id} in (t.user_a, t.user_b)`);
     if (!target) throw missing();
     if (await db.one(sql`select 1 from reports where user_id = ${v.id} and target_type = ${i.targetType} and target_id = ${i.targetId} and status = 'open'`)) return;
     await db.run(sql`insert into reports (id, target_type, target_id, target_label, href, reason, detail, user_id) values (${newId()}, ${i.targetType}, ${i.targetId}, ${target.label}, ${target.href}, ${i.reason}, ${i.detail}, ${v.id})`);
+  }),
+
+  requestOrder: on(z.object({ offerId: id, brief: text(commissionRules.briefLength), files }), async (v, i) => { const made = await orders.request(v, i); return { ...(await read.orderPage(v, made)), id: made }; }),
+  quoteOrder: on(z.object({ id, ...terms, note: optional(1000) }), async (v, i) => { await orders.quote(v, i); return read.orderPage(v, i.id); }),
+  declineOrder: on(z.object({ id, note: optional(1000) }), async (v, i) => { await orders.decline(v, i); return read.orderPage(v, i.id); }),
+  payOrder: on(z.object({ id, pricePence: z.number().int(), method, key: z.uuid(), token: z.string().max(200).optional() }), async (v, i) => told(await orders.pay(v.id, i))),
+  messageOrder: on(z.object({ id, text: optional(limits.messageLength), files }).refine((i) => i.text || i.files.length, "Write something, or add a file."), async (v, i) => { await orders.message(v, i); return read.orderPage(v, i.id); }),
+  deliverOrder: on(z.object({ id, text: optional(limits.messageLength), files }), async (v, i) => { await orders.deliver(v, i); return read.orderPage(v, i.id); }),
+  askChanges: on(z.object({ id, text: text(limits.messageLength), files }), async (v, i) => { await orders.askChanges(v, i); return read.orderPage(v, i.id); }),
+  approveOrder: on(z.object({ id }), async (v, i) => { await orders.approve(v, i); return read.orderPage(v, i.id); }),
+  endOrder: on(z.object({ id, refundPence: z.number().int().min(0) }), async (v, i) => { await orders.propose(v, i); return read.orderPage(v, i.id); }),
+  answerEnd: on(z.object({ id, accept: z.boolean(), refundPence: z.number().int().min(0) }), async (v, i) => { await orders.answerProposal(v, i); return read.orderPage(v, i.id); }),
+  reportOrder: on(z.object({ id, text: text(limits.messageLength) }), async (v, i) => { await orders.report(v, i); return read.orderPage(v, i.id); }),
+  settleOrder: on(z.object({ id, refundPence: z.number().int().min(0), note: text(1000) }), async (v, i) => {
+    needStaff(v);
+    await orders.staffDecide(v, i);
+    await audit(db, v, `Decided commission ${i.id}: ${moneyExact(i.refundPence)} back to the client`);
+    return read.orderPage(v, i.id);
+  }),
+  saveOffer: on(z.object({ id: id.optional(), title: text(60), description: optional(600), ...terms, closed: z.boolean().default(false) }), async (v, i) => {
+    const c = needCreator(v);
+    if (!i.id && (await db.one(sql`select count(*) as n from offers where creator_id = ${c} and not closed`))!.n >= 20) throw new Problem(400, "You can have up to 20 commissions listed. Close one first.");
+    const n = i.id ? await db.run(sql`update offers set title = ${i.title}, description = ${i.description}, price_pence = ${i.pricePence}, days = ${i.days}, changes = ${i.changes}, closed = ${i.closed} where id = ${i.id} and creator_id = ${c}`)
+      : await db.run(sql`insert into offers (id, creator_id, title, description, price_pence, days, changes) values (${newId()}, ${c}, ${i.title}, ${i.description}, ${i.pricePence}, ${i.days}, ${i.changes})`);
+    if (!n) throw missing("That commission");
+    const [now] = await read.getCreators(sql`c.id = ${c}`);
+    return { offers: await read.getOffers(c, true), creators: [{ ...now, commissions: await orders.stateOf(now) }] };
   }),
 
   becomeCreator: on(z.object({ name: text(50), category: text(30), tagline: text(90) }), async (v, i) => {
@@ -225,12 +261,15 @@ export const actions = {
     }
     throw new Problem(409, "That name is taken. Try another.");
   }),
-  updateCreator: on(z.object({ name: text(50), tagline: text(90), about: optional(3000), category: text(30), motif: z.enum(["bird", "pot", "bus", "chair", "root", "note"]), links: z.array(z.object({ label: text(40), url: link })).max(10), quarterly: z.boolean(), yearly: z.boolean(), yearlyDiscount: z.number().int().min(0).max(50), messagesFrom: z.enum(["members", "anyone", "nobody"]), payoutsReady: z.literal(true) }).partial(), async (v, i) => {
+  updateCreator: on(z.object({ name: text(50), tagline: text(90), about: optional(3000), category: text(30), motif: z.enum(["bird", "pot", "bus", "chair", "root", "note"]), links: z.array(z.object({ label: text(40), url: link })).max(10), quarterly: z.boolean(), yearly: z.boolean(), yearlyDiscount: z.number().int().min(0).max(50), messagesFrom: z.enum(["members", "anyone", "nobody"]), commissionsOpen: z.boolean(), commissionsFrom: z.enum(["anyone", "members"]), commissionSlots: z.number().int().min(1).max(50), payoutsReady: z.literal(true) }).partial(), async (v, i) => {
     const c = needCreator(v), n = <T>(x: T | undefined) => x ?? null;
     if (i.payoutsReady && payments.mode !== "test") throw new Problem(403, "Stripe has to check who you are first.");
+    if (i.commissionsOpen && (await orders.payingMembers(c)) < commissionRules.minMembers) throw new Problem(403, `You can take commissions once you have ${commissionRules.minMembers} paying members.`);
     await db.run(sql`update creators set name = coalesce(${n(i.name)}, name), tagline = coalesce(${n(i.tagline)}, tagline), about = coalesce(${n(i.about)}, about), category = coalesce(${n(i.category)}, category), motif = coalesce(${n(i.motif)}, motif), links = coalesce(${i.links ? json(i.links) : null}::jsonb, links),
-      quarterly = coalesce(${n(i.quarterly)}, quarterly), yearly = coalesce(${n(i.yearly)}, yearly), yearly_discount = coalesce(${n(i.yearlyDiscount)}, yearly_discount), messages_from = coalesce(${n(i.messagesFrom)}, messages_from), payouts_ready = coalesce(${n(i.payoutsReady)}, payouts_ready) where id = ${c}`);
-    return { creators: await read.getCreators(sql`c.id = ${c}`) };
+      quarterly = coalesce(${n(i.quarterly)}, quarterly), yearly = coalesce(${n(i.yearly)}, yearly), yearly_discount = coalesce(${n(i.yearlyDiscount)}, yearly_discount), messages_from = coalesce(${n(i.messagesFrom)}, messages_from), payouts_ready = coalesce(${n(i.payoutsReady)}, payouts_ready),
+      commissions_open = coalesce(${n(i.commissionsOpen)}, commissions_open), commissions_from = coalesce(${n(i.commissionsFrom)}, commissions_from), commission_slots = coalesce(${n(i.commissionSlots)}, commission_slots) where id = ${c}`);
+    const [now] = await read.getCreators(sql`c.id = ${c}`);
+    return { creators: [{ ...now, commissions: await orders.stateOf(now) }] };
   }),
   /** Opens Stripe's page for proving who you are and adding a bank account, or for managing them later. */
   payoutPage: on(none, async (v) => ({ url: await accountPage((await db.one(sql`select * from creators where id = ${needCreator(v)}`))!, v.email) })),
@@ -330,6 +369,7 @@ export const actions = {
         // Nobody should keep paying for something they can't use.
         await q.run(sql`update memberships set status = 'ending', next = null where status in ('active', 'paused') and (user_id = ${i.userId} or creator_id = ${u.creator_id ?? null})`);
         await billing.dropBills(q, i.userId, true);
+        await orders.freeze(q, i.userId, u.creator_id ?? null);
       }
       await audit(q, v, `${i.on ? "Suspended" : "Restored"} ${u.name}`);
     });

@@ -227,6 +227,115 @@ test("someone stays signed in when the site is briefly too busy to say who they 
   expect(refused).toBeGreaterThan(2);
 });
 
+test("a commission goes from a request to approved work", async ({ page, browser }) => {
+  await page.goto("/c/night-bus");
+  await page.getByRole("button", { name: "Commissions" }).click();
+  await expect(page.getByRole("heading", { name: "You, on the night bus" })).toBeVisible();
+  await signUp(page, "Marta Commissioner", "/c/night-bus/commission?offer=nb-o1");
+  await page.getByLabel("What would you like?").fill("Me, asleep, with a trombone");
+  await page.getByLabel("Add files").setInputFiles({ name: "trombone.png", mimeType: "image/png", buffer: pixel });
+  await expect(page.getByText(/ready$/)).toBeVisible();
+  await page.getByRole("button", { name: "Send request" }).click();
+  await expect(page.getByRole("heading", { name: "Waiting for an answer" })).toBeVisible();
+  const url = page.url();
+
+  const maker = await second(browser, page);
+  await as(maker, "Creator");
+  await maker.goto("/studio/commissions");
+  await maker.getByRole("link", { name: /For Marta Commissioner/ }).first().click();
+  await expect(maker.getByText("Me, asleep, with a trombone")).toBeVisible();
+  await expect.poll(() => maker.locator('img[src*="order-files"]').evaluate((i: HTMLImageElement) => i.naturalWidth)).toBeGreaterThan(0);
+  await maker.getByLabel("Your price, in pounds").fill("80");
+  await maker.getByRole("button", { name: "Send this price" }).click();
+  await expect(maker.getByRole("heading", { name: "Waiting for payment" })).toBeVisible();
+
+  // The price arrives on its own, without reloading.
+  await expect(page.getByRole("heading", { name: "Night Bus Comics said yes" })).toBeVisible();
+  await page.getByRole("checkbox", { name: /I agree to pay £96.00/ }).check();
+  await page.getByRole("button", { name: "Pay £96.00" }).click();
+  await expect(page.getByRole("heading", { name: "Night Bus Comics is working on it" })).toBeVisible();
+
+  const sendWork = async (note: string) => {
+    await maker.getByLabel("Add finished files").setInputFiles({ name: "trombone-final.png", mimeType: "image/png", buffer: pixel });
+    await maker.getByLabel("Note", { exact: true }).fill(note);
+    await maker.getByRole("button", { name: "Send for approval" }).click();
+    await expect(maker.getByRole("heading", { name: "Waiting for approval" })).toBeVisible();
+  };
+  await sendWork("First go");
+  await page.getByRole("button", { name: "Ask for changes (2 left)" }).click();
+  await page.getByLabel("What should be different?").fill("Bigger trombone");
+  await page.getByRole("dialog").getByRole("button", { name: "Ask for changes" }).click();
+  await expect(maker.getByText("Bigger trombone")).toBeVisible();
+  await sendWork("Biggest trombone");
+  await page.getByRole("button", { name: "Approve", exact: true }).click();
+  await page.getByRole("button", { name: "Approve and pay Night Bus Comics" }).click();
+  await expect(page.getByRole("heading", { name: "Finished", exact: true })).toBeVisible();
+  await expect(maker.getByText(/joins your earnings on/)).toBeVisible();
+
+  // Nobody else can open it.
+  const nosy = await second(browser, page);
+  await as(nosy, "Fan");
+  await nosy.goto(url);
+  await expect(nosy.getByRole("heading", { name: "We can't find that page" })).toBeVisible();
+});
+
+test("two people can agree a part refund, and staff can settle a disagreement", async ({ page, browser }) => {
+  const maker = await second(browser, page.url() === "about:blank" ? (await page.goto("/"), page) : page);
+  await as(maker, "Creator");
+  const start = async (name: string) => {
+    await signUp(page, name, "/c/night-bus/commission?offer=nb-o1");
+    await page.getByLabel("What would you like?").fill("A hat");
+    await page.getByRole("button", { name: "Send request" }).click();
+    await expect(page.getByRole("heading", { name: "Waiting for an answer" })).toBeVisible();
+    await maker.goto(new URL(page.url()).pathname);
+    await maker.getByRole("button", { name: "Send this price" }).click();
+    await page.getByRole("checkbox", { name: /I agree to pay/ }).check();
+    await page.getByRole("button", { name: "Pay £72.00" }).click();
+    await expect(page.getByRole("heading", { name: /is working on it/ })).toBeVisible();
+  };
+  await start("Part Refund");
+  await page.getByRole("button", { name: "End this early" }).click();
+  await page.getByRole("radio", { name: /Part of it/ }).check();
+  await page.getByLabel("Refund, in pounds").fill("36");
+  await page.getByRole("button", { name: "Send this offer" }).click();
+  await maker.getByRole("button", { name: "Agree", exact: true }).click();
+  await expect(maker.getByRole("heading", { name: "Finished", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "See the bill" }).click();
+  await expect(main(page).getByText("-£36.00")).toBeVisible();
+
+  await page.context().clearCookies();
+  await start("Unhappy Client");
+  await page.getByRole("button", { name: "Report a problem" }).click();
+  await page.getByLabel("What's gone wrong?").fill("No hat");
+  await page.getByRole("button", { name: "Tell staff" }).click();
+  await expect(page.getByRole("heading", { name: "Staff are looking at this" })).toBeVisible();
+  const staff = await second(browser, page);
+  await as(staff, "Staff");
+  await staff.getByRole("button", { name: /^Commissions \(/ }).click();
+  await staff.getByRole("link", { name: /Unhappy Client/ }).click();
+  await staff.getByLabel("Refund to the client, in pounds").fill("72");
+  await staff.getByLabel("Reason").fill("There was no hat.");
+  await staff.getByRole("button", { name: "Refund £72.00 and finish" }).click();
+  await expect(page.getByRole("heading", { name: "Cancelled" })).toBeVisible();
+});
+
+test("a new creator can prepare commissions, but not switch them on", async ({ page }) => {
+  await signUp(page, "Small Maker", "/studio/start");
+  await page.getByLabel("What's your page called?").fill("Tiny Page");
+  await page.getByLabel("What do you make, in one line?").fill("Small things");
+  await page.getByRole("button", { name: "Create my page" }).click();
+  await expect(page.getByRole("heading", { name: "Get your page ready" })).toBeVisible();
+  await page.goto("/studio/commissions");
+  await expect(page.getByRole("heading", { name: "Commissions open at 10 paying members" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start taking commissions" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Add a commission" }).click();
+  await page.getByLabel("What is it?").fill("A tiny hat");
+  await page.getByRole("button", { name: "Save commission" }).click();
+  await expect(page.getByRole("heading", { name: "A tiny hat" })).toBeVisible();
+  await page.getByLabel("Who can ask").selectOption("members");
+  await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+});
+
 test("no page overflows sideways or logs an error", async ({ page }) => {
   test.setTimeout(150_000);
   const problems: string[] = [];
@@ -244,9 +353,11 @@ test("no page overflows sideways or logs an error", async ({ page }) => {
   await as(page, "Fan");
   await page.goto("/memberships");
   const bill = await page.locator('a[href*="/bills/"]').first().getAttribute("href");
-  await visit(["/feed", "/memberships", bill!, "/messages", "/messages?t=th1", "/notifications", "/settings", "/settings?tab=security", "/settings?tab=notifications", "/settings?tab=payment", "/settings?tab=data", "/c/slow-kiln/join", "/studio/start"]);
+  await page.goto("/commissions");
+  const job = await page.locator('main a[href^="/commissions/"]').first().getAttribute("href");
+  await visit(["/feed", "/memberships", bill!, "/commissions", job!, "/messages", "/messages?t=th1", "/notifications", "/settings", "/settings?tab=security", "/settings?tab=notifications", "/settings?tab=payment", "/settings?tab=data", "/c/slow-kiln/join", "/studio/start"]);
   await as(page, "Creator");
-  await visit(["/studio", "/studio/posts", "/studio/posts/p2", "/studio/upload", "/studio/collections", "/studio/tiers", "/studio/members", "/studio/earnings", "/studio/page", "/studio/settings", "/studio/import"]);
+  await visit(["/studio", "/studio/posts", "/studio/posts/p2", "/studio/upload", "/studio/collections", "/studio/tiers", "/studio/commissions", "/studio/members", "/studio/earnings", "/studio/page", "/studio/settings", "/studio/import"]);
   await as(page, "Staff");
   await visit(["/admin"]);
   expect(problems).toEqual([]);

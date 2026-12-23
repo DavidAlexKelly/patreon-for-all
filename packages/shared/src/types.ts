@@ -62,6 +62,71 @@ export interface Creator {
   yearlyDiscount: number;
   messagesFrom: "members" | "anyone" | "nobody";
   payoutsReady: boolean;
+  /** Whether the creator has switched commissions on, who can ask, and how many they take at once. */
+  commissionsOpen: boolean;
+  commissionsFrom: "anyone" | "members";
+  commissionSlots: number;
+  /** Whether a request would be taken right now. Only sent with the creator's own page and studio. */
+  commissions?: "open" | "full" | "closed" | "few_members";
+  /** For the creator only. */
+  payingMembers?: number;
+}
+
+/** Something a creator offers to make for one person. */
+export interface Offer {
+  id: string;
+  creatorId: string;
+  title: string;
+  description: string;
+  pricePence: number;
+  days: number;
+  /** Rounds of changes included. */
+  changes: number;
+  closed: boolean;
+}
+
+export type OrderStatus = "requested" | "quoted" | "paid" | "delivered" | "problem" | "done" | "cancelled" | "closed";
+export interface OrderEvent {
+  id: string;
+  /** Null for notes written by the site. */
+  from: string | null;
+  kind: "brief" | "message" | "quote" | "delivery" | "changes" | "problem" | "note";
+  text: string;
+  at: string;
+  files: { id: string; name: string; size: number; image: boolean }[];
+}
+/** One commission, seen by the person who asked, the creator and staff. */
+export interface Order {
+  id: string;
+  creatorId: string;
+  userId: string;
+  /** The name of the person who asked. */
+  client: string;
+  title: string;
+  status: OrderStatus;
+  /** Before VAT. */
+  pricePence: number;
+  days: number;
+  changes: number;
+  changesUsed: number;
+  wasDelivered: boolean;
+  createdAt: string;
+  changedAt: string;
+  dueAt: string | null;
+  reviewBy: string | null;
+  /** When the creator's share joins their earnings. */
+  releaseAt: string | null;
+  released: boolean;
+  /** An offer to end early. The amount includes VAT. */
+  proposal: { by: "client" | "creator"; refundPence: number; at: string } | null;
+  /** Includes VAT. */
+  refundPence: number;
+  billId: string | null;
+  /** A payment or refund is on its way, so nothing else can change yet. */
+  busy: boolean;
+  /** Their bank has taken the payment back, and we're waiting to hear who's right. */
+  disputed: boolean;
+  events?: OrderEvent[];
 }
 
 export interface Tier {
@@ -157,6 +222,8 @@ export interface Bill {
   lines: BillLine[];
   vatPence: number;
   method: PaymentMethod;
+  /** Money given back so far, including VAT. */
+  refundPence: number;
   /** What the payment really cost to take. Null when it's our estimate. */
   feePence: number | null;
   status: "open" | "paid" | "refunded" | "failed" | "disputed";
@@ -182,7 +249,7 @@ export interface Thread {
 
 export interface Notice {
   id: string;
-  type: "post" | "comment" | "message" | "billing" | "member";
+  type: "post" | "comment" | "message" | "billing" | "member" | "order";
   text: string;
   href: string;
   at: string;
@@ -210,7 +277,7 @@ export interface EarningsMonth {
 
 export interface Report {
   id: string;
-  targetType: "post" | "comment" | "creator" | "message";
+  targetType: "post" | "comment" | "creator" | "message" | "order";
   targetId: string;
   targetLabel: string;
   href: string;
@@ -237,6 +304,8 @@ export interface State {
   people: Person[];
   creators: Creator[];
   tiers: Tier[];
+  offers: Offer[];
+  orders: Order[];
   collections: Collection[];
   posts: Post[];
   comments: Comment[];

@@ -49,7 +49,7 @@ export async function handleEvent(e: Told, now = new Date()) {
   } else if (e.type === "charge.refunded") {
     const ch = await client().charges.retrieve(e.id), bill = await billFor(idOf(ch.payment_intent));
     if (bill && ch.refunded) await refunded(bill, now);
-    else if (bill) await tellStaff(db, `A part refund of ${moneyExact(ch.amount_refunded)} was made in Stripe`, "Our records only follow full refunds, so the creator's earnings haven't changed. Correct this by hand.");
+    else if (bill && ch.amount_refunded > (await db.one(sql`select refund_pence from invoices where id = ${bill}`))!.refund_pence) await tellStaff(db, `A part refund of ${moneyExact(ch.amount_refunded)} was made in Stripe`, "Our records only follow full refunds, so the creator's earnings haven't changed. Correct this by hand.");
   } else if (e.type === "refund.failed") {
     const r = await client().refunds.retrieve(e.id);
     await tellStaff(db, `A refund of ${moneyExact(r.amount)} failed`, "The bank sent the money back to Stripe. Arrange another way to return it.");

@@ -4,7 +4,7 @@ import { env } from "./env";
 import { queueEmail } from "./mail";
 
 /** Wakes any open pages belonging to a person. */
-export const ping = (q: Db, userId: string, what: "notice" | "message", id = "") => q.run(sql`select pg_notify('live', ${JSON.stringify({ to: userId, what, id })})`);
+export const ping = (q: Db, userId: string, what: "notice" | "message" | "order", id = "") => q.run(sql`select pg_notify('live', ${JSON.stringify({ to: userId, what, id })})`);
 
 export async function tell(q: Db, userId: string, n: { type: Notice["type"]; text: string; href: string; topic: NotificationKey; always?: boolean; email?: string }) {
   const p = await q.one(sql`select u.email, p.notify from profiles p join "user" u on u.id = p.user_id where p.user_id = ${userId} and p.deleted_at is null and p.suspended_at is null`);

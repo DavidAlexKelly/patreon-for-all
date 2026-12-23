@@ -24,6 +24,33 @@ export const payoutDay = 5;
 /** Smaller amounts wait and are added to the next month, because Stripe charges us about £2 for each creator paid in a month. */
 export const minPayoutPence = 1000;
 
+/** Rules for commissions: one-off pieces of work a creator makes for one person. */
+export const commissionRules = {
+  /** Paying members a creator needs before they can take commissions. */
+  minMembers: 10,
+  minPence: 500,
+  maxPence: 200_000,
+  /** Kept short because Stripe limits how long money can be held. */
+  maxDays: 60,
+  maxChanges: 10,
+  /** Days to look at finished work before it's approved automatically. */
+  reviewDays: 7,
+  /** Days before a request or price that nobody has answered is closed. */
+  answerDays: 14,
+  /** Days late, with nothing delivered, before the client can cancel for a full refund. */
+  lateDays: 7,
+  /** A creator's first few commissions are paid later, in case the client's bank takes the money back. */
+  newCreatorJobs: 3,
+  newCreatorDays: 14,
+  /** Any job still going after this many days is passed to staff. */
+  longestDays: 80,
+  requestsAtOnce: 3,
+  briefLength: 4000,
+  files: 10,
+  fileBytes: 500 * 1024 ** 2,
+  storageBytes: 5 * 1024 ** 3,
+};
+
 export const limits = {
   uploadBytes: 5 * 1024 ** 3,
   storageBytes: 100 * 1024 ** 3,
