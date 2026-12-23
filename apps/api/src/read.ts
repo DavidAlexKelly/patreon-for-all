@@ -104,7 +104,7 @@ export async function feed(v: Viewer, f: { before?: string; creator?: string; ki
 
 async function bills(where: Sql, limit = 200): Promise<Bill[]> {
   const rows = await db.all(sql`select i.*, (select json_agg(json_build_object('creatorId', l.creator_id, 'label', l.label, 'pence', l.pence) order by l.id) from invoice_lines l where l.invoice_id = i.id) as lines from invoices i where ${where} order by i.created_at desc limit ${limit}`);
-  return rows.map((r) => ({ id: r.id, userId: r.user_id, date: iso(r.created_at), lines: r.lines ?? [], vatPence: r.vat_pence, method: r.method, status: r.status }));
+  return rows.map((r) => ({ id: r.id, userId: r.user_id, date: iso(r.created_at), lines: r.lines ?? [], vatPence: r.vat_pence, method: r.method, feePence: r.fee_pence, status: r.status }));
 }
 const creatorsIn = (list: Bill[], extra: string[] = []) => getCreators(sql`c.id = any(${[...new Set([...extra, ...list.flatMap((b) => b.lines.map((l) => l.creatorId))])]})`);
 

@@ -18,6 +18,14 @@ const schema = z.object({
   SMTP_URL: z.string().optional(),
   MAIL_FROM: z.string().default("hello@localhost"),
   ALLOW_TEST_PAYMENTS: bool.default(false),
+  /** Lets a live Stripe key take real money. */
+  ALLOW_REAL_MONEY: bool.default(false),
+  STRIPE_SECRET_KEY: z.string().regex(/^(sk|rk)_(test|live)_/, "STRIPE_SECRET_KEY should start with sk_test_.").optional(),
+  STRIPE_PUBLISHABLE_KEY: z.string().regex(/^pk_(test|live)_/, "STRIPE_PUBLISHABLE_KEY should start with pk_test_.").optional(),
+  /** One secret for each place Stripe sends events, separated by commas. */
+  STRIPE_WEBHOOK_SECRET: z.string().optional(),
+  /** A stand-in for Stripe, for our own tests. */
+  STRIPE_API_URL: z.url().optional(),
   REQUIRE_STAFF_PASSKEY: bool.optional(),
   GOOGLE_CLIENT_ID: z.string().optional(),
   GOOGLE_CLIENT_SECRET: z.string().optional(),
@@ -33,19 +41,25 @@ const e = schema.parse(Object.fromEntries(Object.entries(process.env).filter(([,
 /** Catches a half-finished set-up when the server starts, not when someone presses the button. */
 function whole(name: string, parts: (string | undefined)[]) {
   const n = parts.filter(Boolean).length;
-  if (n && n < parts.length) throw new Error(`${name} sign-in is only partly set up. See .env.example.`);
+  if (n && n < parts.length) throw new Error(`${name} is only partly set up. See .env.example.`);
   return n > 0;
 }
-export const withGoogle = whole("Google", [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET]);
-export const withApple = whole("Apple", [e.APPLE_CLIENT_ID, e.APPLE_TEAM_ID, e.APPLE_KEY_ID, e.APPLE_PRIVATE_KEY]);
+export const withGoogle = whole("Google sign-in", [e.GOOGLE_CLIENT_ID, e.GOOGLE_CLIENT_SECRET]);
+export const withApple = whole("Apple sign-in", [e.APPLE_CLIENT_ID, e.APPLE_TEAM_ID, e.APPLE_KEY_ID, e.APPLE_PRIVATE_KEY]);
+export const withStripe = whole("Stripe", [e.STRIPE_SECRET_KEY, e.STRIPE_PUBLISHABLE_KEY]);
 export const production = e.NODE_ENV === "production";
+const realMoney = !!e.STRIPE_SECRET_KEY?.includes("_live_");
+if (withStripe && realMoney !== e.STRIPE_PUBLISHABLE_KEY!.includes("_live_")) throw new Error("One Stripe key is live and the other is a test key. Use a matching pair.");
+if (realMoney && !(production && e.ALLOW_REAL_MONEY)) throw new Error("That's a live Stripe key, which takes real money. Use test keys, or set ALLOW_REAL_MONEY=true in production.");
 
 if (production) {
   const missing: string[] = [];
   if (!e.AUTH_SECRET) missing.push("AUTH_SECRET");
   if (!e.SMTP_URL) missing.push("SMTP_URL");
   if (missing.length) throw new Error(`Set ${missing.join(" and ")} before running in production.`);
-  if (!e.ALLOW_TEST_PAYMENTS) throw new Error("Only test payments exist so far. Set ALLOW_TEST_PAYMENTS=true to run without taking real money.");
+  if (withStripe && !e.STRIPE_WEBHOOK_SECRET) throw new Error("Set STRIPE_WEBHOOK_SECRET, so Stripe can tell us about disputes and late payments.");
+  if (!realMoney && !e.ALLOW_TEST_PAYMENTS) throw new Error("Payments are in test mode. Set ALLOW_TEST_PAYMENTS=true to run without taking real money.");
+  if (e.STRIPE_API_URL) throw new Error("STRIPE_API_URL is only for tests.");
 }
 if (e.STORAGE === "s3" && !(e.S3_BUCKET && e.S3_ACCESS_KEY_ID && e.S3_SECRET_ACCESS_KEY)) throw new Error("S3 storage needs S3_BUCKET, S3_ACCESS_KEY_ID and S3_SECRET_ACCESS_KEY.");
 

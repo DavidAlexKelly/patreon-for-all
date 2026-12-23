@@ -30,6 +30,8 @@ export interface User {
   creatorId?: string;
   billingDay: number;
   paymentMethod: PaymentMethod;
+  /** The saved card, such as "Visa ending 4242". Null when none is saved with Stripe. */
+  methodLabel: string | null;
   notify: Record<NotificationKey, { email: boolean; site: boolean }>;
 }
 
@@ -155,7 +157,9 @@ export interface Bill {
   lines: BillLine[];
   vatPence: number;
   method: PaymentMethod;
-  status: "open" | "paid" | "refunded" | "failed";
+  /** What the payment really cost to take. Null when it's our estimate. */
+  feePence: number | null;
+  status: "open" | "paid" | "refunded" | "failed" | "disputed";
 }
 
 export interface Message {
@@ -260,4 +264,10 @@ export interface Slice extends Partial<State> {
   gone?: string[];
   /** The id of something an action just made. */
   id?: string;
+  /** The bank wants the person to approve a payment. The browser needs this to show that step. */
+  secret?: string;
+  /** The bank has the payment but hasn't answered yet. */
+  waiting?: boolean;
+  /** Somewhere to send the browser next. */
+  url?: string;
 }

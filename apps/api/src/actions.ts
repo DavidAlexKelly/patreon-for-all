@@ -9,6 +9,8 @@ import { Problem, missing } from "./problem";
 import * as read from "./read";
 import { kindOfType } from "./storage";
 import { announce, ping, tell } from "./tell";
+import { payments } from "./payments";
+import { accountPage, addMethod, forget, methodFrom, refreshAccount } from "./stripe";
 import { type Viewer, needCreator, needRecent, needStaff } from "./viewer";
 
 const id = z.string().min(1).max(64);
@@ -73,6 +75,14 @@ async function inThread(v: Viewer, threadId: string) {
   return t;
 }
 
+/** Turns the outcome of a payment into what the page needs, or a plain reason it didn't work. */
+function told(r: billing.Paid): Slice {
+  if (r.status === "paid") return { id: r.invoiceId };
+  if (r.secret) return { id: r.invoiceId, secret: r.secret };
+  if (r.waiting) return { id: r.invoiceId, waiting: true };
+  if (r.status === "failed" || r.reason) throw new Problem(402, r.reason ?? "Your payment was declined. Try another way to pay.");
+  throw new Problem(409, "We're still checking your payment. Look at your memberships in a few minutes before trying again.");
+}
 type Handler = (v: Viewer, input: never) => Promise<Slice | void>;
 const on = <S extends z.ZodType>(schema: S, run: (v: Viewer, input: z.infer<S>) => Promise<Slice | void>) => ({ schema, run: run as Handler });
 const none = z.object({});
@@ -81,13 +91,15 @@ export const actions = {
   updateUser: on(z.object({ name: text(60), bio: optional(300), billingDay: z.number().int().min(1).max(31), paymentMethod: method, notify: z.record(z.enum(["newPosts", "comments", "messages", "billing"]), z.object({ email: z.boolean(), site: z.boolean() })) }).partial(), async (v, i) => {
     if (i.name !== undefined) await db.run(sql`update "user" set name = ${i.name}, "updatedAt" = now() where id = ${v.id}`);
     if (i.bio !== undefined) await db.run(sql`update profiles set bio = ${i.bio} where user_id = ${v.id}`);
-    if (i.paymentMethod) await db.run(sql`update profiles set payment_method = ${i.paymentMethod} where user_id = ${v.id}`);
+    if (i.paymentMethod && payments.mode === "test") await db.run(sql`update profiles set payment_method = ${i.paymentMethod} where user_id = ${v.id}`);
     if (i.notify) await db.run(sql`update profiles set notify = notify || ${json(i.notify)}::jsonb where user_id = ${v.id}`);
     if (i.billingDay) await billing.setBillingDay(v.id, i.billingDay);
   }),
   deleteAccount: on(none, async (v) => {
     needRecent(v);
+    const customer = (await db.one(sql`select stripe_customer from profiles where user_id = ${v.id}`))?.stripe_customer ?? null;
     await tx(async (q) => {
+      await billing.dropBills(q, v.id);
       if (v.creatorId) {
         const paying = (await q.one(sql`select count(*) as n from memberships where creator_id = ${v.creatorId} and status in ('active', 'past_due', 'ending', 'paused') and paid_until > now()`))!.n;
         if (paying) throw new Problem(409, `People have paid to be members of your page (${paying}). Contact support, so we can end or refund those memberships first.`);
@@ -101,9 +113,10 @@ export const actions = {
       await q.run(sql`delete from emails where recipient = ${v.email}`);
       for (const t of ["follows", "likes", "notices", "blocks", "thread_reads"]) await q.run({ strings: [`delete from ${t} where user_id = `, ""], values: [v.id] } as never);
       for (const t of ["session", "account", "passkey"]) await q.run({ strings: [`delete from "${t}" where "userId" = `, ""], values: [v.id] } as never);
-      await q.run(sql`update profiles set deleted_at = now(), bio = '', role = 'fan', next_bill_on = null where user_id = ${v.id}`);
+      await q.run(sql`update profiles set deleted_at = now(), bio = '', role = 'fan', next_bill_on = null, stripe_customer = null, stripe_method = null, method_label = null where user_id = ${v.id}`);
       await q.run(sql`update "user" set name = 'Deleted account', email = ${`deleted-${v.id}@deleted.invalid`}, "emailVerified" = false, image = null where id = ${v.id}`);
     });
+    await forget(customer);
   }),
 
   follow: on(z.object({ creatorId: id, on: z.boolean() }), async (v, i) => {
@@ -113,12 +126,16 @@ export const actions = {
     if (await db.one(sql`select 1 from blocks where user_id = ${c.userId} and blocked_id = ${v.id}`)) throw new Problem(403, "You can't join this creator.");
     await db.run(sql`insert into follows (user_id, creator_id) values (${v.id}, ${i.creatorId}) on conflict do nothing`);
   }),
-  join: on(z.object({ creatorId: id, tierId: id, interval, method, key: z.uuid() }), async (v, i) => {
-    const r = await billing.join(v.id, i);
-    if (r.status === "failed") throw new Problem(402, "Your payment was declined. Try another way to pay.");
-    if (r.status !== "paid") throw new Problem(409, "We're still checking your payment. Look at your memberships in a few minutes before trying again.");
-    return { id: r.invoiceId };
+  join: on(z.object({ creatorId: id, tierId: id, interval, method, key: z.uuid(), token: z.string().max(200).optional() }), async (v, i) => told(await billing.join(v.id, i))),
+  /** After someone has approved a payment with their bank, or closed that step. */
+  checkPayment: on(z.object({ id, stopped: z.boolean().default(false) }), async (v, i) => {
+    if (!(await db.one(sql`select 1 from invoices where id = ${i.id} and user_id = ${v.id}`))) throw missing("That bill");
+    return told(await billing.recheck(i.id, new Date(), i.stopped));
   }),
+  payBill: on(z.object({ id }), async (v, i) => told(await billing.payNow(v.id, i.id))),
+  /** Saves a new card with Stripe. The token stands for details that went straight from the browser to Stripe. */
+  addMethod: on(z.object({ token: z.string().max(200) }), async (v, i) => { const r = await addMethod(v.id, i.token); if (!r.secret) await billing.retrySoon(v.id); return r; }),
+  checkMethod: on(z.object({ id: z.string().max(200) }), async (v, i) => { const r = await methodFrom(v.id, i.id); if (!r.secret) await billing.retrySoon(v.id); return r; }),
   changePlan: on(z.object({ membershipId: id, tierId: id, interval }), async (v, i) => { await billing.changePlan(v.id, i.membershipId, i.tierId, i.interval); return read.membershipsPage(v); }),
   setMembership: on(z.object({ membershipId: id, status: z.enum(["active", "paused", "ending", "refund"]) }), async (v, i) => { await billing.setMembership(v.id, i.membershipId, i.status); return read.membershipsPage(v); }),
   like: on(z.object({ postId: id, on: z.boolean() }), async (v, i) => {
@@ -210,8 +227,16 @@ export const actions = {
   }),
   updateCreator: on(z.object({ name: text(50), tagline: text(90), about: optional(3000), category: text(30), motif: z.enum(["bird", "pot", "bus", "chair", "root", "note"]), links: z.array(z.object({ label: text(40), url: link })).max(10), quarterly: z.boolean(), yearly: z.boolean(), yearlyDiscount: z.number().int().min(0).max(50), messagesFrom: z.enum(["members", "anyone", "nobody"]), payoutsReady: z.literal(true) }).partial(), async (v, i) => {
     const c = needCreator(v), n = <T>(x: T | undefined) => x ?? null;
+    if (i.payoutsReady && payments.mode !== "test") throw new Problem(403, "Stripe has to check who you are first.");
     await db.run(sql`update creators set name = coalesce(${n(i.name)}, name), tagline = coalesce(${n(i.tagline)}, tagline), about = coalesce(${n(i.about)}, about), category = coalesce(${n(i.category)}, category), motif = coalesce(${n(i.motif)}, motif), links = coalesce(${i.links ? json(i.links) : null}::jsonb, links),
       quarterly = coalesce(${n(i.quarterly)}, quarterly), yearly = coalesce(${n(i.yearly)}, yearly), yearly_discount = coalesce(${n(i.yearlyDiscount)}, yearly_discount), messages_from = coalesce(${n(i.messagesFrom)}, messages_from), payouts_ready = coalesce(${n(i.payoutsReady)}, payouts_ready) where id = ${c}`);
+    return { creators: await read.getCreators(sql`c.id = ${c}`) };
+  }),
+  /** Opens Stripe's page for proving who you are and adding a bank account, or for managing them later. */
+  payoutPage: on(none, async (v) => ({ url: await accountPage((await db.one(sql`select * from creators where id = ${needCreator(v)}`))!, v.email) })),
+  checkPayouts: on(none, async (v) => {
+    const c = needCreator(v), account = (await db.one(sql`select stripe_account from creators where id = ${c}`))!.stripe_account;
+    if (account) await refreshAccount(account);
     return { creators: await read.getCreators(sql`c.id = ${c}`) };
   }),
   savePost: on(post, async (v, i) => {
@@ -304,6 +329,7 @@ export const actions = {
         await q.run(sql`delete from session where "userId" = ${i.userId}`);
         // Nobody should keep paying for something they can't use.
         await q.run(sql`update memberships set status = 'ending', next = null where status in ('active', 'paused') and (user_id = ${i.userId} or creator_id = ${u.creator_id ?? null})`);
+        await billing.dropBills(q, i.userId, true);
       }
       await audit(q, v, `${i.on ? "Suspended" : "Restored"} ${u.name}`);
     });

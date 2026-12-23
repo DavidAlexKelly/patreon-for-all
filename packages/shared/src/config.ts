@@ -21,6 +21,8 @@ export const pricing = {
 export const retryDays = [1, 3, 6];
 export const coolingOffDays = 14;
 export const payoutDay = 5;
+/** Smaller amounts wait and are added to the next month, because Stripe charges us about £2 for each creator paid in a month. */
+export const minPayoutPence = 1000;
 
 export const limits = {
   uploadBytes: 5 * 1024 ** 3,

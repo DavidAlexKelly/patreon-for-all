@@ -1,8 +1,9 @@
 import type { Metadata } from "next";
 import { SplitBar } from "@/components/split";
 import { ButtonLink } from "@/components/ui";
-import { pricing } from "@app/shared/config";
+import { minPayoutPence, payoutDay, pricing } from "@app/shared/config";
 import { priceFor, splitBill, splitCharge, sumSplits } from "@app/shared/billing";
+import { money } from "@app/shared/format";
 
 export const metadata: Metadata = { title: "Where the money goes" };
 const pct = (n: number) => `${+(n * 100).toFixed(1)}%`;
@@ -23,7 +24,7 @@ export default function Fees() {
       </div>
       <dl className="mt-16 space-y-8 text-lg">
         {[
-          ["The creator", "Gets everything left after the two costs below. We pay out to their bank account."],
+          ["The creator", `Gets everything left after the two costs below. We pay it into their bank on the ${payoutDay}th of the next month, once it adds up to ${money(minPayoutPence)}. Smaller amounts wait, because each payout costs us about £2.`],
           ["Card costs", `Stripe charges ${pct(pricing.cardRate)} plus ${pricing.cardFixedPence}p for a UK card. That fixed ${pricing.cardFixedPence}p is why combined bills and yearly plans help creators.`],
           ["Running the site", `${pct(pricing.platformRate)} of the creator's price pays for hosting, support, moderation and a reserve. This rate is an example and hasn't been finally set.`],
           ["VAT", `Where it applies, we add ${pct(pricing.vatRate)} VAT at checkout and pass it on. You always see the full price before you pay.`],

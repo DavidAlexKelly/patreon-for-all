@@ -17,6 +17,11 @@ export async function tell(q: Db, userId: string, n: { type: Notice["type"]; tex
   if (n.always || want.email) await queueEmail(q, p.email, n.text, `${n.email ?? n.text}\n\n${env.WEB_URL}${n.href}${n.always ? "" : `\n\nChoose what we email you about: ${env.WEB_URL}/settings?tab=notifications`}`);
 }
 
+/** For things only staff can sort out. */
+export async function tellStaff(q: Db, text: string, email?: string) {
+  for (const s of await q.all(sql`select user_id from profiles where role = 'admin' and deleted_at is null`)) await tell(q, s.user_id, { type: "billing", topic: "billing", always: true, text, email, href: "/admin" });
+}
+
 /** Tells members about newly published posts, once. Only people who can open a post hear about it. */
 export async function announce(q: Db, ids: string[]) {
   const posts = await q.all(sql`update posts set announced = true where id = any(${ids}) and status = 'published' and not announced returning *`);

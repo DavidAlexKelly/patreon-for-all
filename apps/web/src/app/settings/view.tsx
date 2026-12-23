@@ -1,12 +1,12 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { SignedIn } from "@/components/guard";
-import { PaymentPicker } from "@/components/payment";
+import { type PayForm, PaymentPicker, StripeForm } from "@/components/payment";
 import { Button, Dialog, Field, Input, Select, Tabs, Textarea, buttonClass, say, useSubmit } from "@/components/ui";
 import { auth, problem } from "@/lib/auth";
-import { Refused, actions, changedAccount } from "@/lib/store";
+import { Refused, actions, changedAccount, useStore } from "@/lib/store";
 import { Security, SignInAgain } from "./security";
 import type { NotificationKey, User } from "@app/shared/types";
 
@@ -63,14 +63,35 @@ function Notify({ v }: { v: User }) {
 }
 
 function Payment({ v }: { v: User }) {
-  const [m, setM] = useState(v.paymentMethod), [day, setDay] = useState(v.billingDay);
+  const { stripeKey } = useStore(), [m, setM] = useState(v.paymentMethod), [day, setDay] = useState(v.billingDay);
   const [busy, submit] = useSubmit(async () => { if (await actions.updateUser({ paymentMethod: m, billingDay: day })) say("Payment settings saved"); });
   return (
+    <div className="space-y-12">{stripeKey && <SavedCard v={v} />}
     <form className="space-y-8" onSubmit={submit}>
-      <PaymentPicker value={m} onChange={setM} />
+      {!stripeKey && <PaymentPicker value={m} onChange={setM} />}
       <Field label="Billing day" hint="All your monthly memberships are billed together on this day. In shorter months we use the last day.">{(p) => <Select className="max-w-40" value={day} onChange={(e) => setDay(+e.target.value)} {...p}>{Array.from({ length: 31 }, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}</Select>}</Field>
-      <Button type="submit" disabled={busy}>Save payment settings</Button>
-    </form>
+      <Button type="submit" disabled={busy}>{stripeKey ? "Save billing day" : "Save payment settings"}</Button>
+    </form></div>
+  );
+}
+
+function SavedCard({ v }: { v: User }) {
+  const [open, setOpen] = useState(!v.methodLabel), [error, setError] = useState<string | null>(null), form = useRef<PayForm>(null);
+  const [busy, submit] = useSubmit(async () => {
+    setError(null);
+    try { await actions.addMethod((await form.current!.token())!); } catch (err) { return setError(err instanceof Error ? err.message : "That didn't work. Try again."); }
+    setOpen(false);
+    say("Card saved");
+  });
+  return (
+    <section><h2 className="text-2xl">How you pay</h2>
+      {v.methodLabel ? <p className="mt-2 flex flex-wrap items-center justify-between gap-3"><span><strong>{v.methodLabel}</strong><span className="block text-sm text-soft">Used for all your memberships. Stripe keeps the details, not us.</span></span>{!open && <Button look="line" small onClick={() => setOpen(true)}>Change card</Button>}</p>
+        : <p className="mt-2 text-soft">No card saved yet. One is saved when you join a creator, or you can add it here. Stripe keeps the details, not us.</p>}
+      {open && <form className="mt-5 space-y-4" onSubmit={submit}><StripeForm ref={form} />
+        {error && <p role="alert" className="font-bold text-danger">{error}</p>}
+        <p className="text-sm">By saving a card you agree that we can use it for your memberships until you cancel them. If a bill is unpaid, we&apos;ll try it again with the new card.</p>
+        <div className="flex gap-3"><Button type="submit" disabled={busy} aria-busy={busy}>Save card</Button>{v.methodLabel && <Button look="quiet" onClick={() => setOpen(false)}>Keep the old one</Button>}</div></form>}
+    </section>
   );
 }
 

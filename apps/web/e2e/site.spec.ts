@@ -218,6 +218,15 @@ test("a fan reports a post, staff take it down, and it's gone", async ({ page })
   await expect(page.getByRole("heading", { name: "We can't find that page" })).toBeVisible();
 });
 
+test("someone stays signed in when the site is briefly too busy to say who they are", async ({ page }) => {
+  await as(page, "Fan");
+  let refused = 0;
+  await page.route("**/api/me", (r) => (refused++ < 2 ? r.fulfill({ status: 429, json: { error: "Slow down" } }) : r.fallback()));
+  await page.goto("/fees");
+  await expect(page.getByRole("button", { name: "Your account" })).toBeVisible();
+  expect(refused).toBeGreaterThan(2);
+});
+
 test("no page overflows sideways or logs an error", async ({ page }) => {
   test.setTimeout(150_000);
   const problems: string[] = [];

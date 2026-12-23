@@ -14,7 +14,7 @@ import { actions, useStore } from "@/lib/store";
 import type { Bill, Interval, Membership } from "@app/shared/types";
 
 const billTotal = (b: Bill) => b.vatPence + b.lines.reduce((a, l) => a + l.pence, 0);
-export const billStatus: Record<Bill["status"], string> = { open: "Not paid yet", paid: "Paid", refunded: "Refunded", failed: "Not paid" };
+export const billStatus: Record<Bill["status"], string> = { open: "Not paid yet", paid: "Paid", refunded: "Refunded", failed: "Not paid", disputed: "Disputed" };
 
 export function Memberships() {
   const s = useStore();
@@ -34,6 +34,11 @@ export function Memberships() {
           <h1 className="text-5xl">Memberships</h1>
           <div className="mt-8 grid gap-x-14 gap-y-12 lg:grid-cols-[1fr_24rem]">
             <div className="space-y-12">
+              {mine.some((m) => m.status === "past_due") && bills.filter((b) => b.status === "open").map((b) => (
+                <section key={b.id} role="alert" className="rounded-xl border-2 border-danger p-5"><h2 className="text-2xl">Your payment of {moneyExact(billTotal(b))} didn&apos;t go through</h2>
+                  <p className="mt-2">Your memberships stay open while we try again over the next few days. You can pay it now, or change your card first.</p>
+                  <div className="mt-4 flex flex-wrap gap-3"><BusyButton onClick={async () => { try { const r = await actions.payBill(b.id); say(r.waiting ? "Your bank is checking the payment" : "Bill paid"); } catch (err) { say(err instanceof Error ? err.message : "That didn't work. Try again."); } }}>Pay {moneyExact(billTotal(b))} now</BusyButton><ButtonLink look="line" href="/settings?tab=payment">Change card</ButtonLink></div></section>
+              ))}
               <section aria-label="Paid memberships" className="space-y-6">
                 {!mine.length && <Empty title="No paid memberships yet" action={<ButtonLink href="/explore">Find a creator</ButtonLink>}>When you join someone, their membership card appears here.</Empty>}
                 {mine.map((m) => {
@@ -71,7 +76,7 @@ export function Memberships() {
               <h2 className="text-2xl">Your next bill</h2>
               {s.renewalsPaused ? <p className="mt-3">Renewals are paused while we check something. You won&apos;t be charged, and your memberships stay open.</p> : next.lines.length ? (
                 <>
-                  <p className="mt-1">{fullDate(next.date)}, by {methodName[v.paymentMethod].split(",")[0].toLowerCase()}</p>
+                  <p className="mt-1">{fullDate(next.date)}, by {v.methodLabel ?? methodName[v.paymentMethod].toLowerCase()}</p>
                   <dl className="mt-5 space-y-3">
                     {next.lines.map((l) => <div key={l.membership.id} className="flex justify-between gap-4"><dt>{creator(l.membership.creatorId)?.name}{l.creditPence > 0 && <span className="block text-sm text-soft">Less {moneyExact(l.creditPence)} for days already paid</span>}</dt><dd className="tabular-nums">{moneyExact(l.pence)}</dd></div>)}
                     <div className="flex justify-between gap-4"><dt>VAT</dt><dd className="tabular-nums">{moneyExact(vatOn(next.netPence))}</dd></div>
