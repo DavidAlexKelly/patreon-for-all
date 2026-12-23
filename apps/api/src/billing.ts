@@ -1,9 +1,10 @@
 import { randomUUID } from "node:crypto";
 import { coolingOffDays, minPayoutPence, payoutDay, retryDays } from "@app/shared/config";
-import { addMonths, billOn, intervalsFor, monthsIn, nextBillDate, priceFor, splitBill, vatOn } from "@app/shared/billing";
+import { addMonths, billOn, processingFee, intervalsFor, monthsIn, nextBillDate, priceFor, splitBill, vatOn } from "@app/shared/billing";
 import { fullDate, intervalName, moneyExact } from "@app/shared/format";
 import type { Interval, PaymentMethod } from "@app/shared/types";
 import { type Db, type Row, db, isConflict, json, newId, sql, tx } from "./db";
+import * as orders from "./orders";
 import { type ChargeResult, payments } from "./payments";
 import { refused } from "./stripe";
 import { Problem, missing } from "./problem";
@@ -20,7 +21,7 @@ const DAY = 86_400_000;
 const LEASE = 10 * 60_000; // how long to wait before checking on a charge with no reply
 const APPROVE = 15 * 60_000; // how long someone has to approve a payment with their bank
 const BANK = 6 * 60 * 60_000; // how often to ask about a payment the bank is still working on
-const plusDays = (d: Date, n: number) => new Date(d.getTime() + n * DAY);
+export const plusDays = (d: Date, n: number) => new Date(d.getTime() + n * DAY);
 const day = (d: Date) => d.toISOString().slice(0, 10);
 const dated = (s: string) => new Date(`${s}T00:00:00.000Z`);
 
@@ -30,10 +31,10 @@ export const renewalsPaused = async (q: Db = db) => (await q.one(sql`select valu
  * Every change to a fan's bills or memberships locks their profile first. One
  * shared order means two changes can wait for each other but never deadlock.
  */
-const lockFan = (q: Db, userId: string) => q.one(sql`select 1 from profiles where user_id = ${userId} for update`);
+export const lockFan = (q: Db, userId: string) => q.one(sql`select 1 from profiles where user_id = ${userId} for update`);
 
-export type Entry = { account: "cash" | "creator" | "processing" | "platform" | "vat"; creatorId?: string; pence: number };
-async function post(q: Db, kind: "charge" | "refund" | "payout" | "dispute", entries: Entry[], at: Date, invoiceId: string | null = null) {
+export type Entry = { account: "cash" | "creator" | "processing" | "platform" | "vat" | "held"; creatorId?: string; pence: number };
+export async function post(q: Db, kind: "charge" | "refund" | "payout" | "dispute" | "release", entries: Entry[], at: Date, invoiceId: string | null = null) {
   const txn = randomUUID();
   for (const e of entries.filter((x) => x.pence !== 0)) {
     await q.run(sql`insert into ledger_entries (txn, kind, account, creator_id, invoice_id, pence, at) values (${txn}, ${kind}, ${e.account}, ${e.creatorId ?? null}, ${invoiceId}, ${e.pence}, ${at})`);
@@ -42,6 +43,8 @@ async function post(q: Db, kind: "charge" | "refund" | "payout" | "dispute", ent
 
 /** Money in is positive cash. What we then owe to others is negative, so each payment adds up to zero. */
 function chargeEntries(invoice: Row, lines: Row[]): Entry[] {
+  // Nobody has earned a commission until it's approved, so it's split later. See orders.ts.
+  if (invoice.kind === "order") return [{ account: "cash", pence: invoice.net_pence + invoice.vat_pence }, { account: "vat", pence: -invoice.vat_pence }, { account: "held", creatorId: lines[0].creator_id, pence: -invoice.net_pence }];
   const splits = splitBill(lines.map((l) => l.pence), invoice.fee_pence);
   return [
     { account: "cash", pence: invoice.net_pence + invoice.vat_pence },
@@ -93,7 +96,7 @@ export async function join(userId: string, input: JoinInput, now = new Date()): 
   return finish(start.invoiceId, start.key, result, now);
 }
 
-async function finish(invoiceId: string, key: string, result: ChargeResult, now: Date): Promise<Paid> {
+export async function finish(invoiceId: string, key: string, result: ChargeResult, now: Date): Promise<Paid> {
   const status = await settle(key, result, now);
   return { invoiceId, status, ...(result.status === "action" ? { secret: result.secret } : {}), ...(result.status === "processing" ? { waiting: true } : {}), ...(result.status === "failed" ? { reason: result.reason } : {}) };
 }
@@ -158,11 +161,12 @@ export async function settle(key: string, result: ChargeResult, now: Date): Prom
 }
 
 async function paid(q: Db, inv: Row, now: Date) {
-  const lines = await q.all(sql`select l.*, c.name as creator_name, c.user_id as owner_id, t.name as tier_name from invoice_lines l join creators c on c.id = l.creator_id join tiers t on t.id = l.tier_id where l.invoice_id = ${inv.id} order by l.id`);
+  const lines = await q.all(sql`select l.*, c.name as creator_name, c.user_id as owner_id, t.name as tier_name from invoice_lines l join creators c on c.id = l.creator_id left join tiers t on t.id = l.tier_id where l.invoice_id = ${inv.id} order by l.id`);
   await q.run(sql`update invoices set status = 'paid', settled_at = ${now}, next_try_at = null where id = ${inv.id}`);
   await post(q, "charge", chargeEntries(inv, lines), now, inv.id);
   const total = moneyExact(inv.net_pence + inv.vat_pence), href = `/memberships/bills/${inv.id}`;
-  if (inv.kind === "join") {
+  if (inv.kind === "order") await orders.paidFor(q, inv, now);
+  else if (inv.kind === "join") {
     const l = lines[0], id = newId();
     await q.run(sql`insert into memberships (id, user_id, creator_id, tier_id, interval, price_pence, started_at, paid_until, status) values (${id}, ${inv.user_id}, ${l.creator_id}, ${l.tier_id}, ${l.interval}, ${l.price_pence}, ${now}, ${l.paid_until}, 'active')`);
     await q.run(sql`update invoice_lines set membership_id = ${id} where id = ${l.id}`);
@@ -184,7 +188,7 @@ async function paid(q: Db, inv: Row, now: Date) {
 async function declined(q: Db, inv: Row, now: Date, present = false) {
   const total = moneyExact(inv.net_pence + inv.vat_pence);
   const wait = inv.kind === "renewal" ? retryDays[inv.tries - 1] : undefined;
-  if (inv.kind === "join") {
+  if (inv.kind !== "renewal") {
     await q.run(sql`update invoices set status = 'failed', settled_at = ${now}, next_try_at = null where id = ${inv.id}`);
     return "failed";
   }
@@ -319,6 +323,12 @@ export async function runPayouts(now = new Date()) {
 
 /** What to post to undo a paid bill. Creators give back their share. The site keeps the card cost, because Stripe doesn't return it. */
 async function undo(q: Db, inv: Row): Promise<Entry[]> {
+  if (inv.kind === "order") {
+    // A commission may be held, released or partly refunded, so this reverses whatever has been posted so far.
+    const sofar = await q.all(sql`select account, creator_id, sum(pence) as pence from ledger_entries where invoice_id = ${inv.id} and kind <> 'dispute' group by 1, 2`);
+    const cost = inv.fee_pence ?? processingFee(inv.net_pence + inv.vat_pence);
+    return [...sofar.map((e): Entry => ({ account: e.account, creatorId: e.creator_id ?? undefined, pence: -e.pence })), { account: "platform", pence: cost }, { account: "processing", pence: -cost }];
+  }
   const lines = await q.all(sql`select * from invoice_lines where invoice_id = ${inv.id} order by id`);
   const entries = chargeEntries(inv, lines).map((e) => ({ ...e, pence: -e.pence }));
   const fee = entries.filter((e) => e.account === "processing").reduce((t, e) => t + e.pence, 0);
@@ -330,7 +340,9 @@ const endPaidFor = (q: Db, invoiceId: string, now: Date) => q.run(sql`update mem
 export async function refund(invoiceId: string, now = new Date()) {
   const a = await db.one(sql`select a.key, a.reference from payment_attempts a join invoices i on i.id = a.invoice_id where i.id = ${invoiceId} and i.status = 'paid' and a.status = 'succeeded'`);
   if (!a) throw new Problem(409, "Only a paid bill can be refunded.");
-  await payments.refund(a.key, a.reference);
+  const old = (await db.one(sql`select refund_pence from invoices where id = ${invoiceId}`))!.refund_pence;
+  await db.run(sql`update invoices set refund_pence = net_pence + vat_pence where id = ${invoiceId}`); // so Stripe's message about this isn't a surprise
+  try { await payments.refund(a.key, a.reference); } catch (err) { await db.run(sql`update invoices set refund_pence = ${old} where id = ${invoiceId} and status = 'paid'`); throw err; }
   await refunded(invoiceId, now);
 }
 /** Records money that has gone back. Safe to call more than once. */
@@ -340,10 +352,12 @@ export async function refunded(invoiceId: string, now = new Date()) {
     await lockFan(q, owner.user_id);
     const inv = await q.one(sql`select * from invoices where id = ${invoiceId} for update`);
     if (inv?.status !== "paid") return;
-    await post(q, "refund", await undo(q, inv), now, invoiceId);
-    await q.run(sql`update invoices set status = 'refunded' where id = ${invoiceId}`);
+    const entries = await undo(q, inv), back = -entries.filter((e) => e.account === "cash").reduce((t, e) => t + e.pence, 0);
+    await post(q, "refund", entries, now, invoiceId);
+    await q.run(sql`update invoices set status = 'refunded', refund_pence = net_pence + vat_pence where id = ${invoiceId}`);
     await endPaidFor(q, invoiceId, now);
-    await tell(q, inv.user_id, { type: "billing", topic: "billing", always: true, text: `We refunded ${moneyExact(inv.net_pence + inv.vat_pence)}`, href: `/memberships/bills/${invoiceId}` });
+    if (inv.order_id) await orders.takenBack(q, inv, now);
+    await tell(q, inv.user_id, { type: "billing", topic: "billing", always: true, text: `We refunded ${moneyExact(back)}`, href: `/memberships/bills/${invoiceId}` });
   });
 }
 
@@ -362,7 +376,8 @@ export async function disputed(d: Dispute, now = new Date()) {
       await post(q, "dispute", [{ account: "platform", pence: d.feePence }, { account: "cash", pence: -d.feePence }], now, inv.id);
       await q.run(sql`insert into disputes (id, invoice_id, pence, fee_pence, status, entries, created_at) values (${d.id}, ${inv.id}, ${d.pence}, ${d.feePence}, 'open', ${json(entries)}, ${now})`);
       if (inv.status === "paid") { await q.run(sql`update invoices set status = 'disputed' where id = ${inv.id}`); await endPaidFor(q, inv.id, now); }
-      await tellStaff(q, `A payment of ${total} was disputed`, `Someone asked their bank to take back ${total}. The membership it paid for has ended.${d.replyBy && d.status === "open" ? `\n\nReply in the Stripe dashboard by ${fullDate(d.replyBy)}, or accept it there.` : ""}`);
+      if (inv.order_id) await orders.disputeChanged(q, inv.order_id, "open", now);
+      await tellStaff(q, `A payment of ${total} was disputed`, `Someone asked their bank to take back ${total}. ${inv.order_id ? "It was for a commission, which is on hold until the bank decides." : "The membership it paid for has ended."}${d.replyBy && d.status === "open" ? `\n\nReply in the Stripe dashboard by ${fullDate(d.replyBy)}, or accept it there.` : ""}`);
       old = { status: "open", entries };
     }
     if (old.status !== "open" || d.status === "open") return;
@@ -371,6 +386,7 @@ export async function disputed(d: Dispute, now = new Date()) {
       await post(q, "dispute", (old.entries as Entry[]).map((e) => ({ ...e, pence: -e.pence })), now, inv.id);
       await q.run(sql`update invoices set status = 'paid' where id = ${inv.id} and status = 'disputed'`);
     }
+    if (inv.order_id) await orders.disputeChanged(q, inv.order_id, d.status, now);
     await tellStaff(q, `We ${d.status} a dispute over ${total}`);
   });
 }
@@ -426,9 +442,9 @@ export async function setBillingDay(userId: string, billingDay: number, now = ne
 export async function earningsOf(creatorId: string) {
   const rows = await db.all(sql`
     select to_char(e.at at time zone 'UTC', 'YYYY-MM-01') as id,
-      -coalesce(sum(pence) filter (where kind = 'charge'), 0) as gross, coalesce(sum(pence) filter (where kind in ('refund', 'dispute')), 0) as refunds,
+      -coalesce(sum(pence) filter (where kind in ('charge', 'release')), 0) as gross, coalesce(sum(pence) filter (where kind in ('refund', 'dispute')), 0) as refunds,
       -coalesce(sum(pence) filter (where account = 'creator'), 0) as creator, -coalesce(sum(pence) filter (where account = 'processing'), 0) as processing, -coalesce(sum(pence) filter (where account = 'platform'), 0) as platform,
       (select min(paid_at) from payouts p where p.creator_id = ${creatorId} and p.month >= date_trunc('month', min(e.at) at time zone 'UTC')::date) as payout -- a payout covers every month before it
-    from ledger_entries e where creator_id = ${creatorId} and kind in ('charge', 'refund', 'dispute') group by 1 order by 1 desc`);
+    from ledger_entries e where creator_id = ${creatorId} and account <> 'held' and kind in ('charge', 'refund', 'dispute', 'release') group by 1 order by 1 desc`);
   return rows.map((r) => ({ id: r.id as string, grossPence: r.gross as number, refundsPence: r.refunds as number, payoutDate: r.payout ? (r.payout as Date).toISOString() : null, split: { creator: r.creator as number, processing: r.processing as number, platform: r.platform as number } }));
 }

@@ -1,5 +1,6 @@
 import { remind, runBilling, runPayouts } from "./billing";
 import { db, pool, sql, tx } from "./db";
+import { runOrders } from "./orders";
 import { sendEmails } from "./mail";
 import { announce } from "./tell";
 import { cleanFiles } from "./uploads";
@@ -16,6 +17,7 @@ const jobs: { name: string; every: number; run: () => Promise<unknown>; last: nu
   { name: "email", every: minute / 6, run: sendEmails, last: 0 },
   { name: "billing", every: 5 * minute, run: () => runBilling(), last: 0 },
   { name: "payouts", every: 60 * minute, run: () => runPayouts(), last: 0 },
+  { name: "commissions", every: 10 * minute, run: () => runOrders(), last: 0 },
   { name: "reminders", every: 60 * minute, run: () => remind(), last: 0 },
   { name: "tidy", every: 60 * minute, run: async () => { await cleanFiles(); await db.run(sql`delete from verification where "expiresAt" < now() - interval '1 day'`); await db.run(sql`delete from session where "expiresAt" < now()`); await db.run(sql`delete from notices where created_at < now() - interval '1 year'`); }, last: 0 },
 ];

@@ -1,6 +1,6 @@
 "use client";
 
-import { Bell, Compass, House, LogOut, Mail, Search, Settings, ShieldCheck, Ticket, Wallpaper } from "lucide-react";
+import { Bell, Brush, Compass, House, LogOut, Mail, Search, Settings, ShieldCheck, Ticket, Wallpaper } from "lucide-react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
@@ -64,6 +64,7 @@ export function Header() {
               <p className="truncate px-3 pb-2 text-sm text-soft">{viewer.email}</p>
               <div onClick={closeMenu}>
                 <Link className={item} href="/memberships"><Ticket size={20} />Memberships and bills</Link>
+                <Link className={item} href="/commissions"><Brush size={20} />Commissions</Link>
                 <Link className={item} href={viewer.creatorId ? "/studio" : "/studio/start"}><Wallpaper size={20} />{viewer.creatorId ? "Creator studio" : "Become a creator"}</Link>
                 {viewer.role === "admin" && <Link className={item} href="/admin"><ShieldCheck size={20} />Staff area</Link>}
                 <Link className={item} href="/settings"><Settings size={20} />Settings</Link>

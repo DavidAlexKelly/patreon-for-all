@@ -46,8 +46,25 @@ export async function creator(name = "Maker") {
 }
 export const draft = (over: object = {}) => ({ title: "A post", kind: "text", body: doc("SECRET-WORDS"), access: { type: "paid" }, status: "published", date: new Date().toISOString(), collectionId: null, comments: "members", ...over });
 export const joining = (c: { creatorId: string; five: string }, over: object = {}) => ({ creatorId: c.creatorId, tierId: c.five, interval: "month" as const, method: "card" as const, key: randomUUID(), ...over });
-export async function upload(p: Session, name: string, data: Buffer) {
-  const start = JSON.parse((await p.send("POST", "/api/uploads", { name, size: data.length })).raw);
+/** Gives a creator paying members without going through ten sign-ups. */
+export async function members(c: { creatorId: string; five: string }, count = 10) {
+  for (let i = 0; i < count; i++) {
+    const id = randomUUID();
+    await db.run(sql`insert into "user" (id, name, email, "emailVerified") values (${id}, 'Member', ${`${id}@example.com`}, true)`);
+    await db.run(sql`insert into profiles (user_id) values (${id})`);
+    await db.run(sql`insert into memberships (id, user_id, creator_id, tier_id, interval, price_pence, started_at, paid_until, status) values (${id}, ${id}, ${c.creatorId}, ${c.five}, 'month', 500, now(), now() + interval '99 years', 'active')`);
+  }
+}
+/** A creator taking commissions, with one on offer: £60, 21 days, 2 rounds of changes. */
+export async function artist() {
+  const c = await creator("Artist");
+  await members(c);
+  await c.act("updateCreator", { commissionsOpen: true });
+  const { body } = await c.act("saveOffer", { title: "Portrait", description: "", pricePence: 6000, days: 21, changes: 2 });
+  return { ...c, offerId: body.offers![0].id };
+}
+export async function upload(p: Session, name: string, data: Buffer, commission = false) {
+  const start = JSON.parse((await p.send("POST", "/api/uploads", { name, size: data.length, commission })).raw);
   const numbers = Array.from({ length: start.parts }, (_, i) => i + 1);
   const { urls } = JSON.parse((await p.send("POST", `/api/uploads/${start.id}/parts`, { numbers })).raw);
   const parts = [];

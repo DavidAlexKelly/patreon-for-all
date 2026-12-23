@@ -2,9 +2,9 @@ import type { Metadata } from "next";
 import { notFound } from "next/navigation";
 
 const docs: Record<string, { title: string; covers: string[] }> = {
-  terms: { title: "Terms", covers: ["Who runs the site and how to contact them", "How memberships renew, and how to cancel", "Cooling-off rights and refunds", "How creators are paid", "When accounts can be suspended, and how to appeal"] },
+  terms: { title: "Terms", covers: ["Who runs the site and how to contact them", "How memberships renew, and how to cancel", "Cooling-off rights and refunds", "How creators are paid", "How commissions work: holding payments, approval, refunds, and who owns the finished work", "When accounts can be suspended, and how to appeal"] },
   privacy: { title: "Privacy", covers: ["What we collect and why", "Who we share it with, including payment and hosting suppliers", "How long we keep it", "How to download or delete your data"] },
-  rules: { title: "Content rules", covers: ["What can't be posted", "Adult content, which isn't allowed at launch", "Using other people's work", "How reports are handled, and how to appeal"] },
+  rules: { title: "Content rules", covers: ["What can't be posted", "Adult content, which isn't allowed at launch", "Using other people's work", "What can and can't be commissioned", "How reports are handled, and how to appeal"] },
 };
 type Props = { params: Promise<{ doc: string }> };
 export const generateStaticParams = () => Object.keys(docs).map((doc) => ({ doc }));

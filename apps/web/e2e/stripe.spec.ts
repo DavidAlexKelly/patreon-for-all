@@ -78,6 +78,31 @@ test("a card can be added and changed in Settings", async ({ page }) => {
   expect(await wide(page)).toBeLessThanOrEqual(0);
 });
 
+test("a commission is paid through Stripe, with the bank's approval", async ({ page, browser }) => {
+  await signUp(page, "Commissioner", "/c/night-bus/commission?offer=nb-o1");
+  await page.getByLabel("What would you like?").fill("A hat");
+  await page.getByRole("button", { name: "Send request" }).click();
+  await expect(page.getByRole("heading", { name: "Waiting for an answer" })).toBeVisible();
+  const maker = await (await browser.newContext({ baseURL: new URL(page.url()).origin })).newPage();
+  await maker.goto("/fees");
+  await maker.getByRole("contentinfo").getByRole("button", { name: "Creator", exact: true }).click();
+  await maker.waitForURL(/studio/);
+  await maker.goto(new URL(page.url()).pathname);
+  await maker.getByRole("button", { name: "Send this price" }).click();
+  await card(page, "4000 0027 6000 3184");
+  await page.getByRole("checkbox", { name: /I agree to pay/ }).check();
+  await page.getByRole("button", { name: "Pay £72.00" }).click();
+  await page.getByRole("button", { name: "Refuse" }).click();
+  await expect(main(page).getByRole("alert")).toHaveText("We couldn't confirm it was you.");
+  await page.getByRole("button", { name: "Pay £72.00" }).click();
+  await page.getByRole("button", { name: "Approve" }).click();
+  await expect(page.getByRole("heading", { name: "Night Bus Comics is working on it" })).toBeVisible();
+  // Leaves the creator free for the next run.
+  await maker.getByRole("button", { name: "End this early" }).click();
+  await maker.getByRole("button", { name: "Cancel and refund" }).click();
+  await expect(page.getByRole("heading", { name: "Cancelled" })).toBeVisible();
+});
+
 test("a creator sets up payouts on Stripe's site and comes back ready", async ({ page }) => {
   await page.route("https://connect.stripe.com/**", async (r) => {
     await fetch(`${FAKE}/_test/verify/latest/account`);

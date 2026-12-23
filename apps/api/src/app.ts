@@ -113,6 +113,9 @@ export async function buildApp() {
   app.get("/api/s/notices", async (req) => read.notices(await asViewer(req)));
   app.get("/api/s/studio", async (req) => read.studio(await asViewer(req)));
   app.get("/api/s/studio/post/:id", async (req) => read.studioPost(await asViewer(req), params(idParam, req.params).id));
+  app.get("/api/s/orders", async (req) => read.ordersPage(await asViewer(req)));
+  app.get("/api/s/order/:id", async (req) => read.orderPage(await asViewer(req), params(idParam, req.params).id));
+  app.get("/api/order-files/:id", async (req, reply) => reply.redirect(await uploads.orderFileLink(await asViewer(req), params(idParam, req.params).id), 302));
   app.get("/api/s/admin", async (req) => read.admin(await asViewer(req)));
   app.get("/api/export", async (req, reply) => reply.header("content-disposition", 'attachment; filename="my-data.json"').type("application/json").send(JSON.stringify(await read.exportData(await asViewer(req)), null, 2)));
   app.get("/api/live", async (req, reply) => subscribe((await asViewer(req)).id, reply));
@@ -127,7 +130,7 @@ export async function buildApp() {
   });
 
   const part = z.object({ number: z.number().int().min(1).max(10_000), etag: z.string().max(200) });
-  app.post("/api/uploads", async (req) => { const v = await asViewer(req), b = params(z.object({ name: z.string().trim().min(1).max(200), size: z.number().int().min(1) }), req.body); return uploads.startUpload(v, b.name, b.size); });
+  app.post("/api/uploads", async (req) => { const v = await asViewer(req), b = params(z.object({ name: z.string().trim().min(1).max(200), size: z.number().int().min(1), commission: z.boolean().default(false) }), req.body); return uploads.startUpload(v, b.name, b.size, b.commission); });
   app.post("/api/uploads/:id/parts", async (req) => { const v = await asViewer(req); return uploads.partUrls(v, params(idParam, req.params).id, params(z.object({ numbers: z.array(z.number().int()).min(1).max(100) }), req.body).numbers); });
   app.post("/api/uploads/:id/finish", async (req) => { const v = await asViewer(req); return uploads.finishUpload(v, params(idParam, req.params).id, params(z.object({ parts: z.array(part).min(1).max(10_000) }), req.body).parts); });
   app.delete("/api/uploads/:id", async (req) => { const v = await asViewer(req); await uploads.cancelUpload(v, params(idParam, req.params).id); return {}; });
